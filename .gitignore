@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+/build/
+/dist/
+# 手元の設定ファイル（API キーなどを書くことがある）
+/kakikata_review.yaml
+# 手元だけに置くもの（運用者固有のファイル、試行データなど）
+/local/
+# Claude Code の個人用の指示
+/CLAUDE.local.md

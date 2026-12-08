@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<!--
+  kakikata-review のエージェント説明ページのテンプレート。
+  使い方: docs/manual/operation.md の「エージェントの識別情報と説明ページ」を参照。
+
+  1. 【 】で囲んだ箇所をすべて書き換える（未記入の箇所は黄色で表示される）。
+  2. 次の値は、Kakikata Review の設定ファイル（kakikata_review.yaml）の agent 欄と必ず一致させる。
+       【エージェント名】   = agent.name           （robots.txt の名称を兼ねる）
+       【版】               = agent.version
+       【説明ページのURL】  = agent.info_url       （このページを公開する URL）
+       【最大ページ数】     = agent.published_max_pages
+     User-Agent は Kakikata Review が次の形で送る:
+       Mozilla/5.0 (compatible; 【エージェント名】/【版】; +【説明ページのURL】)
+  3. 「アクセスの方法」の項目は Kakikata Review の固定動作を説明している。プログラムを改変した場合は合わせて直す。
+  4. 取得した本文を保存しない設定（references.save_sources: false）にする場合は、「取得した内容の扱い」の該当行を書き換える。
+  5. 公開したら kakikata-review --validate で User-Agent を確認する。
+-->
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>【エージェント名】 について</title>
+<meta name="description" content="【運用者】が運用する文書レビュー用エージェント（【エージェント名】）の目的と、アクセスの方法・停止の依頼方法を説明するページです。">
+<style>
+  :root {
+    --bg: #f5f8fc;
+    --card: #ffffff;
+    --text: #1d2733;
+    --muted: #5b6776;
+    --accent: #1f6fc5;
+    --border: #d5dde8;
+    --code-bg: #eef3f9;
+    --todo-bg: #fff4cc;
+    --todo-text: #7a5600;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121820;
+      --card: #1b2430;
+      --text: #e6ecf3;
+      --muted: #9aa8b8;
+      --accent: #6db2ff;
+      --border: #33414f;
+      --code-bg: #243142;
+      --todo-bg: #4a3a00;
+      --todo-text: #ffd966;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
+    line-height: 1.8;
+  }
+  main {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+  }
+  header { margin-bottom: 24px; }
+  h1 { font-size: 1.5rem; margin: 0 0 6px; line-height: 1.4; }
+  .lead { color: var(--muted); margin: 0; }
+  section {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  h2 {
+    font-size: 1.1rem;
+    margin: 0 0 8px;
+    padding-left: 10px;
+    border-left: 4px solid var(--accent);
+  }
+  p { margin: 0 0 10px; }
+  ul { margin: 0 0 10px; padding-left: 1.4em; }
+  li { margin-bottom: 4px; }
+  code {
+    background: var(--code-bg);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    word-break: break-all;
+  }
+  pre {
+    background: var(--code-bg);
+    padding: 10px 12px;
+    border-radius: 6px;
+    overflow-x: auto;
+    margin: 0 0 10px;
+    font-size: 0.9rem;
+  }
+  pre code { background: none; padding: 0; word-break: normal; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 0.95rem; }
+  th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); width: 12em; font-weight: 600; }
+  .todo {
+    background: var(--todo-bg);
+    color: var(--todo-text);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-weight: 600;
+  }
+  .note { color: var(--muted); font-size: 0.9rem; }
+  footer { color: var(--muted); font-size: 0.85rem; text-align: center; margin-top: 24px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <h1><span class="todo">【エージェント名】</span> について</h1>
+  <p class="lead"><span class="todo">【運用者】</span>が運用する、文書レビュー用エージェントの説明ページです。</p>
+</header>
+
+<section>
+  <h2>このページをご覧の方へ</h2>
+  <p>貴サイトのアクセスログに <code>【エージェント名】</code> という名称（User-Agent）が記録されている場合、<span class="todo">【運用者】</span>が運用するシステムからのアクセスです。このページでは、アクセスの目的、方法、停止をご希望の場合の連絡方法をご説明します。</p>
+</section>
+
+<section>
+  <h2>目的</h2>
+  <p>本エージェントは、学生が作成したレポート・論文などの文書を教員が確認する作業を支援するための仕組みです。文書に参考文献として記載された Web ページを取得し、文書中の引用内容と参考文献の内容が一致しているかを確認します。教育・研究を目的とし、営利目的では運用していません。</p>
+  <p>現在の用途、目的は以下の通りです。</p>
+  <ul>
+    <li>学生のレポート・論文の指導（参考文献の確認）のため</li>
+    <li><span class="todo">【その他の用途があれば記載。なければこの行を削除】</span></li>
+  </ul>
+</section>
+
+<section>
+  <h2>アクセスの方法</h2>
+  <p>本エージェントは、次の方針でアクセスします。</p>
+  <ul>
+    <li><strong>利用者の操作がきっかけ：</strong>利用者が文書を指定して確認を実行したときにだけアクセスします。自動的・定期的に巡回することはありません。</li>
+    <li><strong>記載されたページのみ：</strong>文書に参考文献として記載された URL または DOI のページのみを取得します。ページ内のリンクをたどって他のページを取得することはありません。</li>
+    <li><strong>少量のアクセス：</strong>1回の確認で取得するページは、同一サイト内で最大<span class="todo">【最大ページ数】</span>ページ程度です。</li>
+    <li><strong>間隔を空ける：</strong>同一サイトへの連続するリクエストの間に、1.0秒以上の間隔を空けます。</li>
+    <li><strong>robots.txt を尊重：</strong>取得前に <code>robots.txt</code> を確認し、許可されていないページは取得しません。転送（リダイレクト）先についても確認します。</li>
+    <li><strong>公開ページのみ：</strong>ログインが必要なページ、フォームの送信、投稿などは行いません。アクセスが拒否された（HTTP 403 など）ページを、回避して取得することはありません。</li>
+    <li><strong>軽量な取得：</strong>HTML のテキスト部分と、参照先が PDF の場合は PDF を取得します。JavaScript の実行、画像・動画などの取得は行いません。</li>
+    <li><strong>書誌情報の確認：</strong>文献の書誌情報を確認するため、Crossref の公開 API を利用することがあります。</li>
+    <li><strong>通信先の制限：</strong>http / https の標準ポート（80 / 443）のみを対象とします。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>取得した内容の扱い</h2>
+  <ul>
+    <li>取得したページの本文は、学校や研究室などで管理するローカルの大規模言語モデル（LLM）に渡し、文書中の引用内容との照合に利用します。</li>
+    <li>取得したページの本文（PDF を含む）は、確認結果の検証や再確認のため、<span class="todo">【運用者】</span>の管理するコンピュータに保存することがあります。保存した本文は内部でのみ利用し、公開や再配布は行いません。保存期間は<span class="todo">【保持期間（例: 確認の終了後 1 年）】</span>です。</li>
+    <li>確認結果は、利用者（教員）と、指導の対象である学生のみに提示します。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>識別情報</h2>
+  <table>
+    <tr><th>User-Agent</th><td><code>Mozilla/5.0 (compatible; 【エージェント名】/【版】; +【説明ページのURL】)</code></td></tr>
+    <tr><th>robots.txt の名称</th><td><code>【エージェント名】</code></td></tr>
+    <tr><th>運用者</th><td><span class="todo">【運用者（組織名・部署名）】</span></td></tr>
+    <tr><th>アクセス元</th><td><span class="todo">【アクセス元のネットワーク（IP アドレスの範囲など）】</span></td></tr>
+  </table>
+  <p class="note">「Mozilla/5.0 (compatible; …)」は、多くのクローラが用いる慣習的な書き方で、ブラウザを装うものではありません。</p>
+</section>
+
+<section>
+  <h2>アクセスの停止・制限をご希望の場合</h2>
+  <p>次のいずれかの方法で、アクセスを止めることができます。</p>
+  <p><strong>1. robots.txt で指定する（推奨）</strong><br>
+  貴サイトの <code>robots.txt</code> に次の記述を追加してください。本エージェントは、これに従いアクセスしません。</p>
+<pre><code>User-agent: 【エージェント名】
+Disallow: /</code></pre>
+  <p>一部のみ制限する場合は、<code>Disallow: /private/</code> のようにパスを指定してください。</p>
+  <p><strong>2. 運用者へ連絡する</strong><br>
+  ご不明な点、アクセスによるご迷惑、停止のご希望などは、下記までご連絡ください。速やかに対応します。</p>
+  <p>連絡先：<span class="todo">【連絡先（メールアドレスと担当者名）】</span></p>
+</section>
+
+<section lang="en">
+  <h2>English summary</h2>
+  <p>If you found <code>【エージェント名】</code> in your access logs, the request came from a document review agent operated by <span class="todo">【運用者（英語）】</span> for education and research purposes (non-commercial).</p>
+  <p>The agent supports teachers in checking students' reports and theses. It fetches only the URLs or DOIs listed as references in a document specified by a user (HTML pages and PDF files), without following links to other pages, up to about <span class="todo">【最大ページ数】</span> pages per site per request, with at least 1.0 seconds between requests. It honors <code>robots.txt</code>, does not log in, submit forms, execute JavaScript or work around access denials, and may query the public Crossref API to verify bibliographic information. Fetched content may be stored internally for verification; it is never published or redistributed.</p>
+  <p>To block it, add the following to your <code>robots.txt</code>, or contact us at the address shown above.</p>
+<pre><code>User-agent: 【エージェント名】
+Disallow: /</code></pre>
+</section>
+
+<section>
+  <h2>改定歴</h2>
+  <table>
+    <tr><th><span class="todo">【公開日】</span></th><td>初版公開。</td></tr>
+  </table>
+</section>
+
+<footer>
+  <span class="todo">【運用者】</span> ／ 最終更新：<span class="todo">【更新日】</span>
+</footer>
+
+</main>
+</body>
+</html>

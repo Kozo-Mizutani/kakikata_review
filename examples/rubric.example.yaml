@@ -1,0 +1,34 @@
+# ルーブリックの例。--rubric examples/rubric.example.yaml で指定する。
+# levels は上位から順に並べる。CSV（規準,説明,レベル1,レベル2,...）でも指定可能。
+name: 論述レポート評価ルーブリック（例）
+criteria:
+  - name: 課題理解
+    description: 課題の問いを正しく理解し、それに答えているか
+    levels:
+      - {label: "4", description: 問いの意図を的確に捉え、論点を明確に設定している}
+      - {label: "3", description: 問いに概ね答えているが、論点設定にやや曖昧さがある}
+      - {label: "2", description: 問いへの答えが部分的である}
+      - {label: "1", description: 問いに答えていない}
+  - name: 論理構成
+    description: 序論・本論・結論が整理され、主張と根拠がつながっているか
+    levels:
+      - {label: "4", description: 構成が明快で、主張と根拠が一貫している}
+      - {label: "3", description: 概ね整理されているが、一部に飛躍がある}
+      - {label: "2", description: 構成が不明瞭で、主張と根拠の対応が弱い}
+      - {label: "1", description: 構成・論理が破綻している}
+  - name: 根拠と出典
+    description: 適切な資料を根拠として用い、出典を正しく示しているか
+    levels:
+      - {label: "4", description: 信頼できる資料を適切に引用し、出典表記も正確}
+      - {label: "3", description: 資料を用いているが、出典表記や引用の仕方に不備がある}
+      - {label: "2", description: 根拠となる資料が乏しい、または出典が不明確}
+      - {label: "1", description: 根拠・出典がない}
+  - name: 表現・表記
+    description: 学術的な文章として正確で読みやすいか
+    levels:
+      - {label: "4", description: 誤字脱字がほぼなく、明快な文章である}
+      - {label: "3", description: 軽微な誤りがあるが、読解に支障はない}
+      - {label: "2", description: 誤りや不明瞭な表現が多く、読解に支障がある}
+      - {label: "1", description: 文章として成立していない箇所が多い}
+overall_scale: [S, A, B, C, D]
+overall_instructions: 各規準のレベルを総合し、S（特に優秀）〜D（不可）で評価する。

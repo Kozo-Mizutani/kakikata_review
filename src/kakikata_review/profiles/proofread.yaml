@@ -1,0 +1,15 @@
+# 誤植・表記だけを手早く確認する軽量プロファイル（参考文献の照合は行わない）。
+id: proofread
+name: 校正（誤植・表記のみ）
+description: 誤字脱字・表記ゆれなど表記面のみを確認する。
+system_prompt: |
+  あなたは日本語文書の校正者です。内容の当否には踏み込まず、表記上の誤りだけを正確に指摘してください。
+aspects:
+  - id: typo
+    name: 誤植・表記
+    instruction: 誤字脱字、変換ミス、送り仮名、文法の誤り、表記ゆれ、句読点・記号・全角半角の不統一を指摘する。
+reference_aspect: ""
+overall_instructions: |
+  表記の正確さと読みやすさのみで評価する。
+overall_scale: [A, B, C, D]
+comment_chars: 200

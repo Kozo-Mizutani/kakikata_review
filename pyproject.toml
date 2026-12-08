@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kakikata-review"
+version = "0.1.0"
+description = "LLM を用いた論文・レポートの文書レビューツール"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kozo Mizutani, Teikyo University" }]
+dependencies = [
+    "requests>=2.31",
+    "python-docx>=1.1",
+    "pymupdf>=1.24",
+    "beautifulsoup4>=4.12",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+kakikata-review = "kakikata_review.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["kakikata_review*"]
+
+[tool.setuptools.package-data]
+kakikata_review = ["profiles/*.yaml", "style_rules/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

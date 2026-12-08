@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 724" width="880" height="724" role="img" aria-labelledby="title desc">
+  <title id="title">Kakikata Review の処理の流れ</title>
+  <desc id="desc">ワークディレクトリの提出物を読み取り、読書メモ方式で LLM がレビューし、参考文献を照合して、学生ごとの Word ファイル・サマリ CSV・ログを出力する流れ。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP', sans-serif; fill: #1e293b; }
+      .h { font-size: 16px; font-weight: 700; }
+      .s { font-size: 13px; fill: #475569; }
+      .b { font-size: 14px; font-weight: 700; }
+      .m { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13.5px; font-weight: 700; fill: #1e293b; }
+      .badge { font-size: 11px; font-weight: 700; fill: #ffffff; }
+      .io   { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1.5; }
+      .step { fill: #eff6ff; stroke: #3b82f6; stroke-width: 1.5; }
+      .llm  { fill: #f5f3ff; stroke: #7c3aed; stroke-width: 1.5; }
+      .sub  { fill: #ffffff; stroke: #a78bfa; stroke-width: 1.2; }
+      .ref  { fill: #ecfdf5; stroke: #059669; stroke-width: 1.5; }
+      .chip { fill: #ffffff; stroke: #34d399; stroke-width: 1.2; }
+      .flow { stroke: #64748b; stroke-width: 1.8; fill: none; }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="879" height="723" rx="14" fill="#ffffff" stroke="#e2e8f0"/>
+
+  <!-- 入力 -->
+  <rect class="io" x="40" y="24" width="800" height="72" rx="10"/>
+  <text class="h" x="440" y="53" text-anchor="middle">入力：ワークディレクトリ</text>
+  <text class="s" x="440" y="79" text-anchor="middle">学籍番号ごとのフォルダに提出物（.txt / .docx / .pdf）と、任意で refs/（参考文献の資料）</text>
+  <line class="flow" x1="440" y1="96" x2="440" y2="118" marker-end="url(#arrow)"/>
+
+  <!-- ① 読み取り -->
+  <rect class="step" x="40" y="120" width="800" height="64" rx="10"/>
+  <text class="h" x="440" y="147" text-anchor="middle">① 文書の読み取り</text>
+  <text class="s" x="440" y="170" text-anchor="middle">テキスト（と画像）を取り出し、ページ・段落の番号を付ける（指摘の位置の基準）</text>
+  <line class="flow" x1="440" y1="184" x2="440" y2="206" marker-end="url(#arrow)"/>
+
+  <!-- ② 読書メモ方式のレビュー -->
+  <rect class="llm" x="40" y="208" width="800" height="168" rx="10"/>
+  <text class="h" x="440" y="235" text-anchor="middle">② 読書メモ方式のレビュー</text>
+  <rect x="784" y="220" width="40" height="20" rx="10" fill="#7c3aed"/>
+  <text class="badge" x="804" y="234" text-anchor="middle">LLM</text>
+
+  <rect class="sub" x="64" y="252" width="224" height="104" rx="8"/>
+  <text class="b" x="176" y="278" text-anchor="middle">第1段階</text>
+  <text class="b" x="176" y="300" text-anchor="middle">通読とメモ取り</text>
+  <text class="s" x="176" y="324" text-anchor="middle">要約・用語と表記・略語</text>
+  <text class="s" x="176" y="342" text-anchor="middle">数値・図表・主張を記録</text>
+
+  <rect class="sub" x="328" y="252" width="224" height="104" rx="8"/>
+  <text class="b" x="440" y="278" text-anchor="middle">第2段階</text>
+  <text class="b" x="440" y="300" text-anchor="middle">メモを参照した精読</text>
+  <text class="s" x="440" y="324" text-anchor="middle">範囲ごとに、観点別の指摘</text>
+  <text class="s" x="440" y="342" text-anchor="middle">と引用箇所を集める</text>
+
+  <rect class="sub" x="592" y="252" width="224" height="104" rx="8"/>
+  <text class="b" x="704" y="278" text-anchor="middle">第3段階</text>
+  <text class="b" x="704" y="300" text-anchor="middle">全体の整合性の確認</text>
+  <text class="s" x="704" y="324" text-anchor="middle">表記ゆれ・数値の矛盾など</text>
+  <text class="s" x="704" y="342" text-anchor="middle">を原文で裏付けて指摘</text>
+
+  <line class="flow" x1="290" y1="304" x2="326" y2="304" marker-end="url(#arrow)"/>
+  <line class="flow" x1="554" y1="304" x2="590" y2="304" marker-end="url(#arrow)"/>
+  <line class="flow" x1="440" y1="376" x2="440" y2="398" marker-end="url(#arrow)"/>
+
+  <!-- ③ 参考文献チェック -->
+  <rect class="ref" x="40" y="400" width="800" height="132" rx="10"/>
+  <text class="h" x="440" y="427" text-anchor="middle">③ 参考文献チェック</text>
+  <rect x="784" y="412" width="40" height="20" rx="10" fill="#7c3aed"/>
+  <text class="badge" x="804" y="426" text-anchor="middle">LLM</text>
+
+  <text class="s" x="64" y="472" text-anchor="start">文献の本文</text>
+  <text class="s" x="64" y="489" text-anchor="start">（優先順）</text>
+  <rect class="chip" x="148" y="442" width="196" height="54" rx="8"/>
+  <text class="b" x="246" y="464" text-anchor="middle">提供資料</text>
+  <text class="s" x="246" y="485" text-anchor="middle">学生フォルダの refs/</text>
+  <rect class="chip" x="384" y="442" width="196" height="54" rx="8"/>
+  <text class="b" x="482" y="464" text-anchor="middle">Web</text>
+  <text class="s" x="482" y="485" text-anchor="middle">説明ページの方針に従って取得</text>
+  <rect class="chip" x="620" y="442" width="196" height="54" rx="8"/>
+  <text class="b" x="718" y="464" text-anchor="middle">Crossref</text>
+  <text class="s" x="718" y="485" text-anchor="middle">DOI・書誌情報の確認</text>
+  <line class="flow" x1="346" y1="469" x2="382" y2="469" marker-end="url(#arrow)"/>
+  <line class="flow" x1="582" y1="469" x2="618" y2="469" marker-end="url(#arrow)"/>
+  <text class="s" x="440" y="520" text-anchor="middle">本文中の引用内容と照合（一致 / 一部不一致 / 不一致 / 確認不能）、リンク切れ・リストとの対応も確認</text>
+  <line class="flow" x1="440" y1="532" x2="440" y2="554" marker-end="url(#arrow)"/>
+
+  <!-- ④ 整理と評価 -->
+  <rect class="step" x="40" y="556" width="800" height="60" rx="10"/>
+  <text class="h" x="440" y="582" text-anchor="middle">④ 指摘の整理とルーブリック評価</text>
+  <text class="s" x="440" y="604" text-anchor="middle">重複を除き、観点ごとに位置の順で項番を付ける。ルーブリック評価は指定したときのみ</text>
+
+  <!-- 出力への分岐 -->
+  <path class="flow" d="M440,616 V628 M164,628 H716"/>
+  <line class="flow" x1="164" y1="628" x2="164" y2="642" marker-end="url(#arrow)"/>
+  <line class="flow" x1="440" y1="628" x2="440" y2="642" marker-end="url(#arrow)"/>
+  <line class="flow" x1="716" y1="628" x2="716" y2="642" marker-end="url(#arrow)"/>
+
+  <!-- 出力 -->
+  <rect class="io" x="40" y="644" width="248" height="60" rx="10"/>
+  <text class="m" x="164" y="669" text-anchor="middle">result/&lt;学籍番号&gt;.md</text>
+  <text class="s" x="164" y="691" text-anchor="middle">学生ごとの結果（Word も可）</text>
+  <rect class="io" x="316" y="644" width="248" height="60" rx="10"/>
+  <text class="m" x="440" y="669" text-anchor="middle">result/summary.csv</text>
+  <text class="s" x="440" y="691" text-anchor="middle">全員のサマリ</text>
+  <rect class="io" x="592" y="644" width="248" height="60" rx="10"/>
+  <text class="m" x="716" y="669" text-anchor="middle">_work/</text>
+  <text class="s" x="716" y="691" text-anchor="middle">ログ・中間データ（実行ごと）</text>
+</svg>

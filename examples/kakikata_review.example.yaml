@@ -1,0 +1,51 @@
+# Kakikata Review の設定例。カレントディレクトリに kakikata_review.yaml として置くか、--config で指定する。
+# 全項目と既定値は docs/dev/specification.md の 13 章を参照。
+
+llm:
+  base_url: http://localhost:8000/v1     # ローカル LLM（OpenAI 互換 API）の URL
+  # 複数のサーバに振り分ける場合はコンマ区切りで指定する（同じモデル・同じ API キーであること）
+  # base_url: http://192.0.2.10:8000/v1, http://192.0.2.11:8000/v1
+  model: your-model-name
+  api_key: ""                            # 不要なら空。環境変数 KAKIKATA_REVIEW_API_KEY でも指定可
+  context_length: 256000                 # 150000 / 256000 / 1000000 など
+  max_output_tokens: 16384
+  vision: false                          # 図・画像も評価する場合は true（画像を扱えるモデルのみ）
+
+review:
+  mode: notes                            # notes（読書メモ方式）/ simple
+  full_context: false                    # コンテキスト長に余裕があれば true も可
+  concurrency_per_llm: 1                 # チャンクのレビューを、LLM サーバ 1 台あたり同時に送る数（全体ではこの値 × 台数）
+  max_findings_per_call: 30              # 1 回の応答に書かせる指摘の数（残りは続きとして依頼。総数の上限ではない）
+  max_continuations: 5                   # 続きの依頼の最大回数（1 範囲あたり）
+  similar_examples: 3                    # 同じ種類の問題をまとめた指摘で示す、ほかの箇所の例の数
+
+output:
+  format: md                             # 学生ごとの結果ファイル: md（Markdown）/ docx（Word）/ both
+
+# Web アクセスに用いるエージェントの識別情報（運用者ごとに設定。docs/manual/operation.md 参照）
+# 説明ページ（agent-info/template.html を元に作成・公開）の記載と一致させること。
+# name と info_url が空のままなら、参考文献の Web 取得と Crossref への問い合わせは行わない。
+agent:
+  name: ""                               # 例: Example-Lab-ReviewBot（robots.txt の名称を兼ねる）
+  version: "1.0"
+  info_url: ""                           # 例: https://www.example.ac.jp/ReviewBot/
+  published_max_pages: 15                # 説明ページに記載した取得ページ数の目安
+  excluded_hosts: []                     # 取得しないサイト（停止依頼を受けたサイトなど）
+
+references:
+  enabled: true
+  fetch: true
+  crossref: true
+  save_sources: true                     # 取得した参考文献の本文を _work に保存
+  max_per_host: 0                        # 0 = 自動（agent.published_max_pages の 2 倍）
+  fetch_concurrency: 1                   # 違うサイトの文献を同時に取得する数（1〜8。同一サイトは常に 1 本ずつ）
+  verify_concurrency_per_llm: 1          # 引用内容の照合を、LLM サーバ 1 台あたり同時に送る数（全体ではこの値 × 台数）
+  local_refs: true                       # 学生フォルダの refs/ にある資料（参考文献の本文）を照合に使う
+
+logging:
+  save_llm_io: false                     # LLM への依頼と応答を _work に保存
+  level: INFO
+
+profile: default
+rubric: ""                               # 例: examples/rubric.example.yaml
+style_rules: ""                          # 例: example
