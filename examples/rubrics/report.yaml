@@ -1,5 +1,5 @@
-# ルーブリックの例。--rubric examples/rubric.example.yaml で指定する。
-# levels は上位から順に並べる。CSV（規準,説明,レベル1,レベル2,...）でも指定可能。
+# ルーブリックの例（論述レポート）。docs/manual/rubric.md の例 1。
+# 課題に合わせて書き換え、--rubric <このファイルのパス> で指定する。levels は上位から順に並べる。
 name: 論述レポート評価ルーブリック（例）
 criteria:
   - name: 課題理解

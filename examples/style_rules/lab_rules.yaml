@@ -1,0 +1,18 @@
+# 表記ルールの例（研究室の表記ルール）。docs/manual/style-rules.md の例 2。
+# 実行するフォルダの style_rules/ にコピーし、--style-rules lab_rules で指定する。
+name: 研究室の表記ルール
+description: 卒業論文・修士論文向け
+style: である
+preferred:
+  - use: ください
+    avoid: [下さい]
+  - use: ため
+    avoid: [為]
+  - use: できる
+    avoid: [出来る]
+  - use: インタフェース
+    avoid: [インターフェース, インターフェイス]
+rules:
+  - 句読点は「，」「．」を用いる
+  - 「〜と思う」「〜と感じた」などの主観的な表現は避け、根拠に基づいて述べる
+  - 略語は初出時に正式名称を書く

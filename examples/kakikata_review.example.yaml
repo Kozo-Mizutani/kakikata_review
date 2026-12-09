@@ -47,5 +47,5 @@ logging:
   level: INFO
 
 profile: default
-rubric: ""                               # 例: examples/rubric.example.yaml
+rubric: ""                               # 例: examples/rubrics/report.yaml
 style_rules: ""                          # 例: example

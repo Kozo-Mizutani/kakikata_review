@@ -46,6 +46,8 @@ class _Item:
     para: int | None
     source_desc: str = ""
     source_text: str = ""
+    local_rel: str = ""            # 提供資料を使う場合の表示名（refs/1.pdf）。空なら Web・Crossref
+    notes: list[str] = field(default_factory=list)   # 結果の注意事項（教員向け）
     fetch_findings: list[dict[str, Any]] = field(default_factory=list)
     other_findings: list[dict[str, Any]] = field(default_factory=list)
 
@@ -292,6 +294,7 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
             if src:
                 it.source_desc = src.description
                 it.source_text = (f"題名: {src.title}\n" if src.title else "") + src.text
+                it.local_rel = src.rel
                 it.rc.fetch_status = f"提供資料を参照（{src.rel}。{why}で対応付け）"
                 log.info("参考文献 %s: 提供資料 %s を使用（%s）", it.ref.label, src.rel, why)
         for s in local.unused():
@@ -331,7 +334,7 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
 
     def verify(it: _Item) -> None:
         _verify(cfg, llm, profile, it.ref, it.rc, it.source_desc, it.source_text, it.cits, it.page, it.para,
-                it.other_findings, inline=bool(inline))
+                it.other_findings, inline=bool(inline), local_rel=it.local_rel, notes=it.notes)
         tick()
 
     _run_parallel(verify, to_verify, cfg.verify_workers)
@@ -343,6 +346,7 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
             it.rc.note = ("この出典に基づく本文の記述を特定できなかったため、引用内容は未確認" if inline
                           else "本文中の引用箇所と対応付けられなかったため、引用内容は未確認")
         out.findings += it.fetch_findings + it.other_findings
+        out.notes += it.notes
         out.checks.append(it.rc)
     return out
 
@@ -409,7 +413,7 @@ def _gather_source(cfg: Config, fetcher: Fetcher | None, ref: Reference, rc: Ref
 
 def _verify(cfg: Config, llm: ChatModel, profile: Profile, ref: Reference, rc: RefCheck, source_desc: str,
             source_text: str, cits: list[dict[str, Any]], page, para, findings: list[dict[str, Any]],
-            inline: bool = False) -> None:
+            inline: bool = False, local_rel: str = "", notes: list[str] | None = None) -> None:
     name = f"出典「{(ref.title or ref.url)[:40]}」" if inline else f"参考文献 {ref.label} "
     queries = [c["claim"] + c["quote"] for c in cits]
     excerpt = select_relevant(source_text, queries, cfg.source_chars)
@@ -417,7 +421,13 @@ def _verify(cfg: Config, llm: ChatModel, profile: Profile, ref: Reference, rc: R
         batch = cits[start:start + 20]
         res = llm.chat_json(prompts.ref_verify_messages(profile, ref.raw, source_desc, excerpt, batch, inline=inline),
                             task=f"references:verify:{ref.label}")
-        if res.get("source_matches_reference") is False and start == 0:
+        if res.get("source_matches_reference") is False and start == 0 and local_rel:
+            # 提供資料の取り違え（教員側の用意の問題）は学生への指摘にせず、注意事項に記録する（仕様 9.6）
+            rc.note = f"提供資料が文献の記載と一致しない可能性: {res.get('source_note', '')}"
+            if notes is not None:
+                notes.append(f"提供資料 {local_rel} は、参考文献 {ref.label} と別の資料の可能性があります"
+                             f"（{res.get('source_note', '')}）。資料とファイル名の番号を確認してください。")
+        elif res.get("source_matches_reference") is False and start == 0:
             rc.note = f"取得内容が文献の記載と一致しない可能性: {res.get('source_note', '')}"
             findings.append({"page": page, "para": para, "location": f"参考文献 {ref.label}", "quote": ref.url or ref.raw[:60],
                                  "problem": f"参照先の内容が参考文献の記載と一致しない可能性があります。{res.get('source_note', '')}",

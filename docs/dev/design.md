@@ -2,9 +2,9 @@
 
 | 項目 | 内容 |
 |---|---|
-| 版 | 1.6（2026-12-08） |
+| 版 | 1.7（2026-12-09） |
 | 対象 | `src/kakikata_review/` パッケージ（Python 3.10 以上）の実装。テストは `tests/` |
-| 関連 | 仕様書 `docs/dev/specification.md`（1.10 版）。本書は「どう作ったか」を、仕様書は「何をするか」を記す |
+| 関連 | 仕様書 `docs/dev/specification.md`（1.12 版）。本書は「どう作ったか」を、仕様書は「何をするか」を記す |
 
 ---
 
@@ -183,12 +183,12 @@ StudentResult(student_id, files, status, message, file_info, findings, ref_check
 1. `find_section()`: `is_reference_heading()` に一致する最後のブロックを見出しとする。見つからなければ `inline_sources()` で本文中の出典表示を文献とみなす（仕様 9.7）: URL の行から最大 3 行遡って出典表示（`_SOURCE_NOTE_RE`）を、さらにその前を見出しらしい行（`_is_heading_like()`）・別の出典表示・URL の行まで遡って本文を集め、引用箇所（claim = 本文）を機械的に作る。LLM の引用箇所は使わない。`_inline_format_finding()` が出典の示し方の指摘を 1 件作り、`ref_verify_messages(inline=True)` は資料に基づく部分だけを判定させる。
 2. `parse_references()`: 見出し以降を入力上限の半分ずつ `references:parse{n}` で構造化し、`complete_links()` で URL・DOI を補完する。
 3. `match_citation()`: 引用表記と文献の対応付け（番号・範囲・列挙、著者名＋年）。
-4. 提供資料: `LocalRefs.match()` で対応する資料があれば、その本文を照合に使い、以下の取得は行わない。対応付けられなかった資料は `RefOutcome.notes`（注意事項）に記録する。
+4. 提供資料: `LocalRefs.match()` で対応する資料があれば、その本文を照合に使い、以下の取得は行わない（`_Item.local_rel` に資料名を記録）。対応付けられなかった資料は `RefOutcome.notes`（注意事項）に記録する。
 5. 残りの文献をサイト（`_host_key()`: URL のホスト、DOI のみなら doi.org、どちらもなければ api.crossref.org）ごとにまとめ、`_run_parallel()` で `references.fetch_concurrency` 本まで並行に処理する。同じサイトの文献は 1 つの作業の中で順に `_gather_source()` する:
    - URL → `Fetcher.fetch()`（取得成功なら保存、404/410・接続不可ならリンク切れの指摘）
    - DOI → `crossref_work()`（抄録は照合用）、URL がなければ `https://doi.org/<DOI>` を取得
    - どちらもない → `crossref_search()`。題名の類似度と年で一致判定。**検索で見つけた DOI のリンク先は取得しない**（文書に記載されていないため）
-6. 取得内容と引用箇所があれば `_verify()`（`references:verify:{label}`。20 件ずつ）。`Config.verify_workers`（`references.verify_concurrency_per_llm` × LLM サーバの台数）本まで並行に実行する。不一致・一部不一致、リンク先の誤りを指摘にする。
+6. 取得内容と引用箇所があれば `_verify()`（`references:verify:{label}`。20 件ずつ）。`Config.verify_workers`（`references.verify_concurrency_per_llm` × LLM サーバの台数）本まで並行に実行する。不一致・一部不一致、リンク先の誤りを指摘にする。ただし提供資料が別の資料と判定された場合は指摘にせず、`_Item.notes` から注意事項に記録する（仕様 9.6）。
 7. 並行処理の間は、文献ごとの作業領域（`_Item`）だけを書き換え、最後に文献の順に指摘と確認結果をまとめる（結果の順序は並列数によらない）。
 8. 対応する文献がない引用、引用されていない文献、引用表記が 1 つもない場合も指摘にする（要確認と明記）。
 
@@ -296,6 +296,7 @@ fetch(url, counter)
 | `test_references.py` | 見出し検出、URL・DOI、引用の対応付け、User-Agent、robots.txt、ポート制限、リダイレクト、403、件数の上限、PDF、取得しないサイト、識別情報が未設定のときの無効化、運用者の設定と説明ページの一致（`local/lab/` がある場合のみ）、テンプレートの User-Agent の形、同一サイトは 1 本ずつ・違うサイトは同時に取得、提供資料の対応付け、`refs/` の検出 |
 | `test_pipeline.py` | 提供資料を使い Web に取りに行かないこと、全体の流れ（ルーブリックの有無、複数ファイル、エラーの分離、取り消し、`_work` の構成、ログ、イベント、notes / simple モード） |
 | `test_cli.py` | 一覧・dry-run の JSON、設定の誤り、API キーの伏せ字、子プロセスでの標準入力による取り消し |
+| `test_examples.py` | `examples/` の設定・プロファイル・表記ルール・ルーブリックが読み込めること、マニュアル（profile.md、style-rules.md、rubric.md）の「ファイル: …」の例がファイルと一致すること（抜粋は除く） |
 | `test_pipeline.py`（出力の量の制御） | 続きの依頼で指摘を集める、切れた応答で範囲を分ける・メモを作り直す、同様の箇所の表示（Markdown・Word）、結果ファイルの置き換え、Markdown の表のエスケープ |
 | `test_llm.py`（追加） | 打ち切りのエラーを再試行しない、取り消しで処理中の呼び出しを打ち切る、切れた 200 応答の救出、`salvage_json()`、失敗した呼び出しの記録 |
 

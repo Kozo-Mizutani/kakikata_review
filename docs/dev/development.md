@@ -43,7 +43,7 @@ src/kakikata_review/      … パッケージ本体（src レイアウト）
   profiles/               … 組み込みのプロファイル（評価の観点とプロンプト）
   style_rules/            … 組み込みの表記ルール
 tests/                    … テスト
-examples/                 … 設定・ルーブリックの例
+examples/                 … 設定・プロファイル・表記ルール・ルーブリックの例（一覧は examples/README.md）
 agent-info/template.html  … 運用者が説明ページを作るためのテンプレート
 docs/manual/              … 利用者・運用者向けのマニュアル
 docs/dev/                 … 仕様書、内部設計書、本書

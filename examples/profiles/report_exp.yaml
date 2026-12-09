@@ -1,0 +1,26 @@
+# プロファイルの例（実験レポート向け）。docs/manual/profile.md の例 1。
+# 実行するフォルダの profiles/ にコピーし、--profile report_exp で指定する。
+id: report_exp
+name: 実験レポート
+description: 実験レポート向け。測定値・単位・有効数字と考察の論理を重点的に確認する
+system_prompt: |
+  あなたは大学教員として、学生の実験レポートを査読する専門家です。
+  指摘は具体的かつ建設的に、学生が自分で修正できるように書いてください。
+aspects:
+  - id: accuracy
+    name: 実験と考察の正確性
+    instruction: 実験条件・測定値・単位・計算の誤り、結果から言えないことの断定、考察の論理の飛躍を指摘する。
+  - id: typo
+    name: 誤植・表記
+    instruction: 誤字脱字、表記ゆれ、有効数字・単位・記号の書き方の誤りや不統一を指摘する。
+  - id: structure
+    name: 構成
+    instruction: 目的・方法・結果・考察の書き分けができていない箇所、方法の記述が再現に足りない箇所を指摘する。
+  - id: references
+    name: 参考文献
+    instruction: 引用の示し方、参考文献リストの書式不統一や書誌情報の欠落を指摘する。
+reference_aspect: references
+extra_instructions: |
+  - 図表の番号・題名・軸の説明が本文と対応しているかも確認してください。
+overall_scale: [A, B, C, D]
+comment_chars: 300

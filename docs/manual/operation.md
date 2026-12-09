@@ -156,7 +156,7 @@ agent:
 | `references.save_sources` | true | 取得した本文を保存しない運用なら false（説明ページも直す） |
 | `logging.save_llm_io` | false | プロンプトの調整や不具合の調査のときだけ true |
 
-表にない項目も含め、すべての設定項目は [設定ファイルの解説](configuration.md) で説明しています。`kakikata-review --show-config` で、1 回に渡す本文の文字数などの計算値を確認できます。計算の方法は [概要](overview.md) 4.6 節と仕様書 7.2 節にあります。
+表にない項目も含め、すべての設定項目は [設定ファイルの解説](configuration.md) で説明しています。`kakikata-review --show-config` で、1 回に渡す本文の文字数などの計算値を確認できます。計算の方法は [概要](overview.md) 5.6 節と仕様書 7.2 節にあります。
 
 ### 5.3 処理を速くする（同時実行）
 

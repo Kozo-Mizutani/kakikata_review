@@ -1,0 +1,12 @@
+# プロファイルの例（参考文献の確認だけ）。docs/manual/profile.md の例 2。
+# 実行するフォルダの profiles/ にコピーし、--profile refs_only で指定する。
+id: refs_only
+name: 参考文献の確認
+description: 引用の示し方と参考文献リスト、引用内容と文献の照合だけを行う
+system_prompt: |
+  あなたは大学教員として、学生のレポートの引用と参考文献を確認する専門家です。
+aspects:
+  - id: references
+    name: 参考文献
+    instruction: 本文中の引用・出典表記の不備、参考文献リストの書式不統一や書誌情報（著者・題名・年・URL・閲覧日など）の欠落、本文とリストの対応の不整合を指摘する。
+reference_aspect: references

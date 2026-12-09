@@ -115,7 +115,7 @@ def test_run_with_rubric_and_llm_io(tmp_path, cfg):
         return out
     llm.chat_json = rec_wrapper  # type: ignore[method-assign]
 
-    out = run(w, cfg, load_profile("default"), load_rubric(EXAMPLES / "rubric.example.csv"),
+    out = run(w, cfg, load_profile("default"), load_rubric(EXAMPLES / "rubrics" / "report.csv"),
               llm=llm, console_log=False)
     rows = _read_csv(w / "result" / "summary.csv")
     assert rows[0] == ["学籍番号", "指摘項目数", "課題理解", "表現・表記", "総合評価", "コメント", "備考"]
@@ -231,6 +231,22 @@ def test_local_refs_are_used_instead_of_web(tmp_path, cfg, web):
     verify_msgs = [m for t, m in llm.calls if t.startswith("references:verify")]
     assert "空は緑色である" in str(verify_msgs[0])
     assert any("refs/other.md" in x and "使っていません" in x for x in r.warnings)
+
+
+def test_local_ref_mismatch_is_a_note_not_a_finding(tmp_path, cfg, web):
+    """提供資料が文献と別の資料と判定されたら、学生への指摘にせず注意事項（教員向け）に記録する。"""
+    w = _workdir(tmp_path, web.base + "/sky")
+    refs = w / "2024001" / "refs"
+    refs.mkdir()
+    (refs / "1.txt").write_text("別の論文\n無関係な内容。", encoding="utf-8")
+    llm = _ScriptedLLM({"references:verify:1": {
+        "source_matches_reference": False, "source_note": "題名が異なる",
+        "results": [{"index": 0, "verdict": "確認不能", "explanation": "", "suggestion": ""}]}})
+    out = run(w, cfg, load_profile("default"), None, None, llm=llm, console_log=False, students_filter=["2024001"])
+    r = out.results[0]
+    assert not any("参照先の内容" in f.problem for f in r.findings)
+    assert any("refs/1.txt" in x and "別の資料の可能性" in x for x in r.warnings)
+    assert "提供資料が文献の記載と一致しない" in r.ref_checks[0]["note"]
 
 
 # ---------------------------------------------------------------- 出力の量の制御（仕様 7.4）
