@@ -26,7 +26,7 @@ class LLMConfig:
     api_key: str = ""
     api_key_env: str = "KAKIKATA_REVIEW_API_KEY"
     model: str = ""
-    context_length: int = 150_000
+    context_length: int = 128_000
     max_output_tokens: int = 16_384
     tokens_per_char: float = 1.2
     prompt_reserve_tokens: int = 8_000

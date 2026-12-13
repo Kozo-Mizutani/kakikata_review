@@ -25,6 +25,13 @@ class Chunk:
             return f"p.{a.page}" if a.page == b.page else f"p.{a.page}〜p.{b.page}"
         return f"{doc.unit}{a.no}〜{doc.unit}{b.no}"
 
+    def range_marker(self, doc: Document) -> str:
+        """学生向けの注意事項に書く範囲（内部の目印 @1〜@40。結果ファイルを作るときに利用者向けの表記にする）。"""
+        a, b = self.blocks[0], self.blocks[-1]
+        if not doc.unit:
+            return self.range_label(doc)
+        return f"@{a.no}" if a.no == b.no else f"@{a.no}〜@{b.no}"
+
     def info(self, doc: Document) -> dict:
         return {"index": self.index + 1, "range": self.range_label(doc), "chars": len(self.text),
                 "blocks": len(self.blocks), "images": len(self.images),
@@ -46,7 +53,7 @@ def _build(doc: Document, index: int, blocks: list[Block], max_images: int) -> C
     for b in blocks:
         for im in b.images:
             if len(images) < max_images:
-                images.append((doc.position(b.page, b.no) or f"p.{b.page}", im))
+                images.append((f"@{b.no}" if doc.unit else f"p.{b.page}", im))
             else:
                 skipped += 1
     return Chunk(index, blocks, doc.render(blocks), images, skipped)
@@ -73,6 +80,31 @@ def split_chunk(doc: Document, chunk: Chunk, max_images: int = 0) -> list[Chunk]
     return [_build(doc, chunk.index, blocks[:cut], max_images), _build(doc, chunk.index, blocks[cut:], max_images)]
 
 
+def _cut_points(groups: list[list[Block]], n: int) -> set[int]:
+    """範囲を n 個に分ける区切り（新しい範囲が始まるグループの位置）。
+
+    字数がほぼ均等になる位置の前後（目標の 1/4 以内）に見出しで始まるグループがあれば、そこで区切る。
+    """
+    sizes = [sum(len(b.text) + 8 for b in g) for g in groups]
+    cum = [0]
+    for s in sizes:
+        cum.append(cum[-1] + s)
+    target = cum[-1] / n
+    cuts: set[int] = set()
+    last = 0
+    for k in range(1, n):
+        ideal = k * target
+        js = [j for j in range(last + 1, len(groups)) if abs(cum[j] - ideal) <= target / 4]
+        heads = [j for j in js if groups[j][0].heading]
+        pool = heads or js or list(range(last + 1, len(groups)))
+        if not pool:
+            break
+        j = min(pool, key=lambda j: abs(cum[j] - ideal))
+        cuts.add(j)
+        last = j
+    return cuts
+
+
 def make_chunks(doc: Document, max_chars: int, max_images: int = 0) -> list[Chunk]:
     # ページ単位（ページなしならブロック単位）のグループを作る
     groups: list[list[Block]] = []
@@ -81,6 +113,14 @@ def make_chunks(doc: Document, max_chars: int, max_images: int = 0) -> list[Chun
             groups[-1].append(b)
         else:
             groups.append([b])
+
+    # 範囲の数を先に決め、字数がほぼ均等になるように区切る。区切りはなるべく見出しの前に置く
+    # （前から上限まで詰めると、最後の範囲だけが極端に小さくなるため）。
+    # そのうえで、上限（字数・画像の数）を超える範囲は、従来どおり前から詰めて分ける
+    total = sum(len(b.text) + 8 for b in doc.blocks)
+    n_target = max(1, -(-total // max_chars))
+    cuts = _cut_points(groups, n_target) if n_target > 1 else set()
+    min_size = 0.3 * total / n_target   # 上限で区切った直後の予定の区切りは、小さすぎる範囲を作るなら使わない
 
     chunks: list[Chunk] = []
     cur: list[Block] = []
@@ -93,7 +133,7 @@ def make_chunks(doc: Document, max_chars: int, max_images: int = 0) -> list[Chun
             chunks.append(_build(doc, len(chunks), cur, max_images))
         cur, size, n_img = [], 0, 0
 
-    for g in groups:
+    for gi, g in enumerate(groups):
         g_size = sum(len(b.text) + 8 for b in g)
         g_img = sum(len(b.images) for b in g)
         if g_size > max_chars:
@@ -107,7 +147,8 @@ def make_chunks(doc: Document, max_chars: int, max_images: int = 0) -> list[Chun
                     size += len(piece.text) + 8
             flush()
             continue
-        if cur and (size + g_size > max_chars or (max_images and n_img + g_img > max_images and n_img)):
+        if cur and ((gi in cuts and size >= min_size) or size + g_size > max_chars
+                    or (max_images and n_img + g_img > max_images and n_img)):
             flush()
         cur.extend(g)
         size += g_size

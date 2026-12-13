@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -12,13 +13,13 @@ from urllib.parse import urlparse
 from . import prompts
 from .config import Config
 from .events import Cancelled
-from .extract import Block, Document
+from .extract import Block, Document, strip_markers
 from .llm import ChatModel
 from .localrefs import LocalRefs
 from .profiles import Profile
-from .references import (Citation, Fetcher, HostCounter, RefCheck, Reference, complete_links,
-                         extract_urls, is_reference_heading, match_citation, select_relevant,
-                         strip_tags, title_similarity)
+from .references import (Citation, Fetcher, HostCounter, Marker, RefCheck, Reference, _digits,
+                         apply_list_labels, complete_links, extract_urls, find_markers, is_reference_heading,
+                         match_citation, select_relevant, strip_tags, title_similarity)
 from .workspace import safe_name
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ class RefOutcome:
     section_found: bool = False
     inline: bool = False      # 見出しがなく、本文中の出典表示（参考：… と URL）を文献として扱った
     notes: list[str] = field(default_factory=list)   # 結果の「注意事項」に載せる事項
+    uncertain_markers: list[Marker] = field(default_factory=list)   # (n)・n) の形の引用表記の候補
 
 
 @dataclass
@@ -73,11 +75,18 @@ def _run_parallel(fn: Callable[[Any], None], items: list[Any], workers: int) -> 
 
 
 def find_section(doc: Document) -> int | None:
-    """参考文献見出しのブロック位置（最後に現れたもの）。"""
+    """参考文献見出しのブロック位置（最後に現れたもの）。
+
+    文書の構造の読み取りで見出しと判断された段落を優先し、なければすべての段落から探す。
+    """
     idx = None
     for i, b in enumerate(doc.blocks):
-        if is_reference_heading(b.text):
+        if b.heading and is_reference_heading(b.text):
             idx = i
+    if idx is None:
+        for i, b in enumerate(doc.blocks):
+            if is_reference_heading(b.text):
+                idx = i
     return idx if idx is not None and idx < len(doc.blocks) - 1 else None
 
 
@@ -173,14 +182,14 @@ def inline_sources(doc: Document, max_lookback: int = 3) -> list[tuple[Reference
             notes.append(start)
             if claim:
                 first = body[0] if body else b
-                cits.append({"page": first.page, "para": first.no, "position": doc.position(first.page, first.no),
+                cits.append({"page": first.page, "para": first.no,
                              "quote": claim_parts[0][:60], "claim": claim, "ref": ref.label})
     return list(order.values())
 
 
 def _inline_format_finding(doc: Document, note_blocks: list[int], examples: int) -> dict[str, Any]:
     b = doc.blocks[note_blocks[0]]
-    others = [doc.position(doc.blocks[i].page, doc.blocks[i].no) for i in note_blocks[1:1 + examples]]
+    others = [doc.loc_of(doc.blocks[i]) for i in note_blocks[1:1 + examples]]
     return {"page": b.page, "para": b.no, "location": "出典の示し方", "quote": b.text.strip()[:60], "others": others,
             "problem": "参考文献の一覧がなく、出典が本文中に「参考：…」や URL だけで示されています。"
                        "本文のどの記述がどの資料に基づくのかが分かりにくく、レポート・論文の引用の形式になっていません。",
@@ -196,6 +205,43 @@ def _ref_position(doc: Document, start: int, ref: Reference) -> tuple[str | None
             return b.page, b.no
     b = doc.blocks[start - 1] if start > 0 else doc.blocks[0]
     return b.page, b.no
+
+
+def _merge_markers(doc: Document, start: int, style: str | None, labels: set[int],
+                   citations: list[Citation]) -> tuple[list[Citation], list[Marker]]:
+    """本文から機械的に拾った引用表記を、LLM が報告した引用箇所に加える。
+
+    [n] の形は、LLM が同じ段落で同じ番号を報告していなければ引用箇所として加える。
+    (n)・n) の形は箇条書き・式番号と紛れるので加えず、候補として返す（「引用箇所が見つからない」の指摘を出さないためだけに使う）。
+    """
+    have: set[tuple[int, int | None]] = set()
+    for c in citations:
+        for n in _citation_numbers(c.ref):
+            have.add((n, c.para))
+    merged = list(citations)
+    uncertain: list[Marker] = []
+    added = 0
+    for mk in find_markers(list(enumerate(doc.blocks[:start])), style, labels):
+        b = doc.blocks[mk.block]
+        if not mk.certain:
+            uncertain.append(mk)
+            continue
+        if all((n, b.no) in have for n in mk.nums):
+            continue
+        merged.append(Citation(mk.text, b.page, b.no, mk.sentence, ""))
+        have.update((n, b.no) for n in mk.nums)
+        added += 1
+    if added:
+        log.info("本文の引用表記を機械的に %d 件加えました（LLM の報告になかったもの）", added)
+    return merged, uncertain
+
+
+def _citation_numbers(ref: str) -> set[int]:
+    s = unicodedata.normalize("NFKC", ref)
+    s = re.sub(r"[\])]\s*[-–〜~－]\s*[\[(]", "-", s)
+    if not re.fullmatch(r"[\s\[\]()\d,、\-–〜~－]+", s):
+        return set()
+    return _digits(s)
 
 
 def parse_references(llm: ChatModel, profile: Profile, doc: Document, start: int, max_chars: int) -> list[Reference]:
@@ -214,7 +260,7 @@ def parse_references(llm: ChatModel, profile: Profile, doc: Document, start: int
         for r in res.get("references") or []:
             if isinstance(r, dict) and str(r.get("raw", "")).strip():
                 refs.append(Reference(str(r.get("label", "")).strip() or str(len(refs) + 1),
-                                      str(r["raw"]).strip(), str(r.get("title", "") or ""),
+                                      strip_markers(str(r["raw"]).strip()), strip_markers(str(r.get("title", "") or "")),
                                       str(r.get("authors", "") or ""), str(r.get("year", "") or ""),
                                       str(r.get("url", "") or ""), str(r.get("doi", "") or "")))
     complete_links(refs)
@@ -245,6 +291,14 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
         notes = sorted({n for _, _, ns in inline for n in ns})
         out.findings.append(_inline_format_finding(doc, notes, cfg.review.similar_examples))
         log.info("参考文献の見出しがないため、本文中の出典表示 %d 件（URL %d 件）を位置で対応付けます", len(notes), len(refs))
+    # 番号方式の一覧なら、文献の番号を記載の先頭から機械的に取り直し、本文の引用表記も機械的に拾う（仕様 9.2）。
+    # 引用箇所を LLM の応答だけから取ると、応答が切れたときに失われ、表記の読み違いも起きるため
+    if out.section_found and refs:
+        style = apply_list_labels(refs)
+        labels = {int(r.label) for r in refs if r.label.isdigit()}
+        if labels:
+            citations, uncertain = _merge_markers(doc, start, style, labels, citations)
+            out.uncertain_markers = uncertain
     if len(refs) > rc_cfg.max_refs:
         log.warning("参考文献が多いため先頭の %d 件のみ確認します（%d 件中）", rc_cfg.max_refs, len(refs))
         refs = refs[:rc_cfg.max_refs]
@@ -260,7 +314,7 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
                                  "problem": f"引用表記「{c.ref}」に対応する文献が参考文献リストに見当たりません。",
                                  "suggestion": "引用表記と参考文献リストの対応を確認し、文献を追加するか表記を修正してください。"})
         for r in matched:
-            by_ref[refs.index(r)].append({"page": c.page, "para": c.para, "position": doc.position(c.page, c.para),
+            by_ref[refs.index(r)].append({"page": c.page, "para": c.para,
                                           "quote": c.quote, "claim": c.claim, "ref": c.ref})
 
     if out.section_found and refs and not citations:
@@ -321,7 +375,11 @@ def check_references(cfg: Config, llm: ChatModel, profile: Profile, doc: Documen
     _run_parallel(gather, list(groups.values()), rc_cfg.fetch_concurrency if fetcher is not None else 1)
 
     # 3. 引用内容の照合（LLM。verify_concurrency_per_llm × サーバの台数 本まで並行）
+    hinted = {n for m in out.uncertain_markers for n in m.nums}
     for it in items:
+        if it.ref.label.isdigit() and int(it.ref.label) in hinted and not it.cits:
+            it.rc.note = (it.rc.note + " " if it.rc.note else "") + "本文に引用表記の候補（(n)・n) の形）があるが、引用か確かめられなかった"
+            continue
         if out.section_found and citations and not it.cits:
             it.other_findings.append({"page": it.page, "para": it.para, "location": f"参考文献 {it.ref.label}",
                                       "quote": it.ref.raw[:60],
@@ -436,7 +494,7 @@ def _verify(cfg: Config, llm: ChatModel, profile: Profile, ref: Reference, rc: R
         for j, c in enumerate(batch):
             r = by_index.get(j) or {}
             verdict = str(r.get("verdict", "確認不能"))
-            rc.verdicts.append({"position": c["position"], "quote": c["quote"], "verdict": verdict,
+            rc.verdicts.append({"page": c["page"], "para": c["para"], "quote": c["quote"], "verdict": verdict,
                                 "explanation": str(r.get("explanation", ""))})
             if verdict in ("不一致", "一部不一致"):
                 findings.append({"page": c["page"], "para": c["para"], "location": f"引用 {c['ref']}",

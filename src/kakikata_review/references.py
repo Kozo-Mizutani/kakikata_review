@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 import urllib.robotparser
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -28,7 +29,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------- 抽出
 
 _HEADING_RE = re.compile(
-    r"^[\s　■]*(?:[0-9０-９]+[.．、]?\s*|第[0-9０-９一二三四五六七八九十]+章\s*)?[【［\[(（]?\s*"
+    r"^[\s　■]*(?:[0-9０-９]+[.．、]?\s*|[IVXLC]+[.．]\s*|第[0-9０-９一二三四五六七八九十]+章\s*)?[【［\[(（]?\s*"
     r"(参考文献|引用文献|参考資料|参照文献|参考URL|参考ＵＲＬ|参考サイト|文献|References?|Bibliography|Works Cited)"
     r"\s*(?:一覧|リスト)?[】］\])）]?[\s　:：]*$",
     re.I,
@@ -75,6 +76,103 @@ class Citation:
     claim: str
 
 
+# ---------------------------------------------------------------- 番号方式の引用表記の機械的な取り出し（仕様 9.2）
+
+# 文献の一覧の各項目の先頭の番号: [1] ［1］ (1) （1） 1) 1. 1．
+_LABEL_RE = re.compile(r"^\s*(?:\[\s*(\d+)\s*\]|\(\s*(\d+)\s*\)|(\d+)\s*\)|(\d+)\s*[.．](?!\d))")
+_STYLE_OF_GROUP = {1: "bracket", 2: "paren", 3: "close", 4: "dot"}
+
+
+def list_label(raw: str) -> tuple[str, str] | None:
+    """文献の記載の先頭の番号と、その書き方（bracket / paren / close / dot）。"""
+    m = _LABEL_RE.match(unicodedata.normalize("NFKC", raw))
+    if not m:
+        return None
+    for g, style in _STYLE_OF_GROUP.items():
+        if m.group(g):
+            return str(int(m.group(g))), style
+    return None
+
+
+def apply_list_labels(refs: list["Reference"]) -> str | None:
+    """文献の番号を記載の先頭から機械的に取り直し、一覧の番号の書き方（多数のもの）を返す。
+
+    LLM は著者が組織の文献などで番号の代わりに「著者名＋年」を入れることがあるため、記載に番号があればそれを使う。
+    """
+    styles: dict[str, int] = {}
+    for r in refs:
+        got = list_label(r.raw)
+        if got:
+            r.label = got[0]
+            styles[got[1]] = styles.get(got[1], 0) + 1
+    if not styles or sum(styles.values()) < max(1, len(refs) // 2):
+        return None
+    return max(styles, key=lambda s: styles[s])
+
+
+# 本文中の番号方式の引用表記。[1] [1,2] [1-3] [1]–[3] [1][2]（全角も可）
+_BRACKET_CITE = re.compile(r"\[\s*\d+(?:\s*[,、\-–〜~－]\s*\d+)*\s*\](?:\s*[-–〜~－,、]?\s*\[\s*\d+(?:\s*[,、\-–〜~－]\s*\d+)*\s*\])*")
+_PAREN_CITE = re.compile(r"\(\s*\d+(?:\s*[,、\-–〜~－]\s*\d+)*\s*\)")
+_CLOSE_CITE = re.compile(r"(?<![\d(])\d+(?:\s*[,、\-–〜~－]\s*\d+)*\)")
+_SENT_SPLIT = re.compile(r"(?<=[。．！？!?])|(?<=\.\s)")
+
+
+@dataclass
+class Marker:
+    text: str           # 本文中の表記（例: [2][3]）
+    nums: list[int]
+    block: int          # doc.blocks の位置
+    sentence: str       # 表記を含む文
+    certain: bool       # True: [n] の形（紛れない）。False: (n)・n) の形（箇条書き・式番号と紛れる。候補）
+
+
+def find_markers(blocks: list[Any], style: str | None, labels: set[int]) -> list[Marker]:
+    """本文から番号方式の引用表記を拾う。一覧の番号の書き方に合わせ、一覧にある番号を含むものだけを返す。
+
+    [n] の形は紛れないので確定として扱う。(n)・n) の形は箇条書き・式番号と紛れるため候補にとどめる。
+    """
+    rx_list = [(_BRACKET_CITE, True)]
+    if style == "paren":
+        rx_list.append((_PAREN_CITE, False))
+    elif style == "close":
+        rx_list.append((_CLOSE_CITE, False))
+    out: list[Marker] = []
+    for i, b in blocks:
+        if getattr(b, "heading", False):
+            continue
+        text = unicodedata.normalize("NFKC", b.text)
+        for rx, certain in rx_list:
+            for m in rx.finditer(text):
+                nums = sorted(_digits(re.sub(r"[\])]\s*[-–〜~－]\s*[\[(]", "-", m.group(0))))
+                if not nums:
+                    continue
+                # [n] の形は、一覧にない番号（一覧の最大の番号より少し大きいものまで）も拾う（一覧にない文献の引用の検出）。
+                # (n)・n) の形は一覧にある番号だけ
+                limit = max(labels, default=0) + 5
+                if not (any(n in labels for n in nums) if not certain else all(0 < n <= limit for n in nums)):
+                    continue
+                before = text[max(0, m.start() - 4):m.start()]
+                if re.search(r"[A-Za-z0-9_]$", before) and not re.search(r"\.$", before):
+                    continue                             # a[1]、x(2) のようなコード・数式
+                if not certain and (m.start() == 0 or re.search(r"(?:式|Eq\.?|eq\.?)\s*$", before)):
+                    continue                             # 行頭の (1)・1) は箇条書き、式(1) は式番号
+                sent = _sentence_at(text, m.start())
+                out.append(Marker(m.group(0), nums, i, sent, certain))
+    return out
+
+
+def _sentence_at(text: str, pos: int) -> str:
+    start = 0
+    for m in _SENT_SPLIT.finditer(text):
+        if m.end() > pos:
+            break
+        start = m.end()
+    end_m = re.search(r"[。．！？!?]|\.\s", text[pos:])
+    end = pos + (end_m.end() if end_m else len(text) - pos)
+    s = text[start:end].strip()
+    return s if len(s) <= 120 else s[:120] + "…"
+
+
 def _digits(s: str) -> set[int]:
     nums: set[int] = set()
     for a, b in re.findall(r"(\d+)\s*[-–〜~－]\s*(\d+)", s):
@@ -87,8 +185,11 @@ def _digits(s: str) -> set[int]:
 
 def match_citation(marker: str, refs: list[Reference]) -> list[Reference]:
     """引用表記に対応する参考文献を返す。番号方式と著者年方式に対応。"""
-    m = marker.strip()
-    norm = re.sub(r"[\s\[\]［］()（）]", "", m)
+    m = unicodedata.normalize("NFKC", marker.strip())
+    # 連続した表記: 「[2][3][4][5]」→ 2,3,4,5、「[2]–[5]」→ 2-5（かっこを外すと「2345」とつながるため先に区切る）
+    m2 = re.sub(r"[\])]\s*[-–〜~－]\s*[\[(]", "-", m)
+    m2 = re.sub(r"[\])]\s*[,、]?\s*[\[(]", ",", m2)
+    norm = re.sub(r"[\s\[\]()]", "", m2)
     if norm and re.fullmatch(r"[\d,，、\-–〜~－]+", norm):
         nums = _digits(norm)
         out = []

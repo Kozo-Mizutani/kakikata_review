@@ -13,13 +13,15 @@ from .config import Config
 from .consistency import check_consistency
 from .discover import Student
 from .events import Cancelled, CancelToken, Events
-from .extract import Document, extract
-from .llm import ChatModel, LLMTruncated, redact_images
+from .extract import Document, extract, marker, normalize_prose, strip_markers
+from .llm import ChatModel, LLMTruncated, base_task, redact_images
 from .model import Finding, StudentResult, dedupe, number_findings
-from .notes import build_glossary, detect_variants, empty_notes, fit_notes, merge_notes
+from .notes import (abbreviation_usage, build_glossary, detect_variants, empty_notes, fit_notes, merge_notes,
+                    loc_text, notes_from_facts, notes_from_terms, render_terms, structure_notes, to_loc)
 from .profiles import Profile, Rubric, StyleRules
 from .localrefs import LocalRefs
 from .refcheck import check_references
+from .structure import apply_structure, read_structure
 from .references import Citation, Fetcher
 from .workspace import RunPaths
 
@@ -38,6 +40,9 @@ def _page(v: Any) -> str | None:
         return None
     m = re.search(r"\d+", str(v))
     return m.group() if m else None
+
+
+INCOMPLETE_NOTE = "処理の一部が正常に終わらなかったため、確認が不完全な可能性があります。"
 
 
 class Reviewer:
@@ -66,6 +71,9 @@ class Reviewer:
             log.warning("%s: %s", sid, res.message)
             return res
         self._setup_recorder(sid)
+        since = len(getattr(self.llm, "records", []))
+        since_ex = len(getattr(self.llm, "thinking_exhausted", []))
+        since_tr = len(getattr(self.llm, "temperature_retries", []))
         try:
             self._review(student, res)
         except Cancelled:
@@ -74,7 +82,43 @@ class Reviewer:
             log.exception("%s: 処理中にエラーが発生しました", sid)
             res.status = "error"
             res.message = f"{type(e).__name__}: {e}"
+        retries = getattr(self.llm, "temperature_retries", [])[since_tr:]
+        rescued = {task for task, _, _, ok in retries if ok}
+        if rescued:
+            msg = (f"応答が出力の上限で切れて答えが得られなかった依頼 {len(rescued)} 件を、temperature を上げて送り直し、"
+                   f"答えを得ました（最大 {max(t for _, _, t, ok in retries if ok):.2f}。時間が延びています）。")
+            log.warning("%s: %s", sid, msg)
+            res.operator_notes.append(msg)
+        # temperature を上げた送り直しで答えが得られた依頼は、結果が欠けていないので学生向けの注意事項にしない
+        exhausted = {base_task(t) for t in getattr(self.llm, "thinking_exhausted", [])[since_ex:]} - rescued
+        if exhausted:
+            n = len(exhausted)
+            msg = (f"モデルの思考が長く、答えを書く前に出力の上限に達した依頼が {n} 件ありました"
+                   "（temperature を上げて送り直しても答えが得られず、範囲を分けて作り直すなどしましたが、"
+                   "時間がかかり、一部の結果が欠けている可能性があります）。"
+                   "思考の設定（llm.extra_body の reasoning_effort など。方法はサーバによる）を下げるか、"
+                   "llm.max_output_tokens を増やすと改善することがあります。")
+            log.warning("%s: %s", sid, msg)
+            res.operator_notes.append(msg)
+            res.warnings.append(INCOMPLETE_NOTE)
+        suspects = self.llm.suspect_truncations(since) if hasattr(self.llm, "suspect_truncations") else []
+        if suspects:
+            msg = ("LLM への入力が途中で切り捨てられた可能性があります: " + "、".join(suspects[:5]) +
+                   "。サーバのコンテキスト長が設定（llm.context_length）より小さい可能性があります。"
+                   "kakikata-review --validate --check-context で確かめてください。")
+            log.warning("%s: %s", sid, msg)
+            self.events.emit("warning", student_id=sid, message=msg)
+            res.operator_notes.append(msg)
+            res.warnings.append(INCOMPLETE_NOTE)
+        res.warnings = list(dict.fromkeys(res.warnings))
+        res.operator_notes = list(dict.fromkeys(res.operator_notes))
         return res
+
+    @staticmethod
+    def _add_notes(res: StudentResult, notes: list[dict[str, str]]) -> None:
+        for n in notes:
+            res.warnings.append(n["student"])
+            res.operator_notes.append(n["operator"])
 
     def _setup_recorder(self, sid: str) -> None:
         if not self.cfg.logging.save_llm_io or not hasattr(self.llm, "recorder"):
@@ -102,6 +146,7 @@ class Reviewer:
         self._stage(sid, "extract")
         doc = extract(path, cfg.review, want_images=cfg.llm.vision)
         res.warnings += doc.warnings
+        res.operator_notes += doc.operator_notes
         res.file_info = {"file": path.name, "kind": doc.kind,
                          "pages": doc.page_count if doc.has_pages else None,
                          "unit_count": doc.blocks[-1].no if doc.blocks and doc.unit else None,
@@ -112,6 +157,20 @@ class Reviewer:
         for w in doc.warnings:
             log.warning("%s: %s", sid, w)
             self.events.emit("warning", student_id=sid, message=w)
+        self._stage(sid, "structure")
+        structure = read_structure(self.llm, self.profile, doc, cfg.llm.max_input_chars // 2)
+        apply_structure(doc, structure)
+        res.layout = doc.layout()     # 位置の利用者向けの表記は、結果ファイルを作るときにこれで作る（仕様 8.3）
+        self.paths.write_json(sid, "structure.json", structure.to_dict())
+        log.info("%s: 文書の構造: 見出し %d、図表の題名 %d（%s）%s", sid, len(structure.headings),
+                 len(structure.captions), "LLM" if structure.source == "llm" else "見出しスタイル",
+                 f"、{structure.note}" if structure.note else "")
+        if structure.source != "llm" and structure.note:
+            res.operator_notes.append(f"文書の構造（見出し）を LLM で読み取れなかったため、見出しスタイルで見分けました"
+                                      f"（{structure.note}）。")
+        if doc.unit and not doc.heads:
+            res.warnings.append(f"見出しが判断できなかったため、位置は{doc.unit}番号（空の{doc.unit}を除いて先頭から数えた番号）"
+                                "で示しています。")
         self.paths.write_text(sid, "extracted.txt", doc.render())
 
         notes_mode = cfg.review.mode == "notes"
@@ -131,7 +190,7 @@ class Reviewer:
         log.info("%s: %d 範囲に分割（1 範囲あたり最大 %d 字, 方式 %s）", sid, len(chunks), chunk_chars, cfg.review.mode)
         for c in chunks:
             if c.skipped_images:
-                res.warnings.append(f"{c.range_label(doc)} の画像 {c.skipped_images} 点は上限のため評価していません。")
+                res.warnings.append(f"{c.range_marker(doc)} の画像 {c.skipped_images} 点は上限のため評価していません。")
 
         raw_findings: list[dict[str, Any]] = []
         citations: list[Citation] = []
@@ -139,42 +198,29 @@ class Reviewer:
         notes = empty_notes()
 
         if notes_mode:
-            if len(chunks) == 1:
-                self._stage(sid, "review", 1, 1)
-                out = self._review_chunk(sid, doc, chunks[0], 1, "review+notes", with_notes=True)
-                for n in out["notes"]:
-                    merge_notes(notes, n)
-                if out["notes_incomplete"]:
-                    # 応答が出力の上限で切れてメモが欠けた場合は、メモだけを別に作り直す
-                    log.info("%s: 読書メモが欠けたため、メモを別に作成します", sid)
-                    try:
-                        notes = empty_notes()
-                        merge_notes(notes, self.llm.chat_json(
-                            prompts.notes_messages(self.profile, doc, chunks[0], 1, ""), task="notes1"))
-                    except LLMTruncated as e:
-                        res.warnings.append(f"読書メモを作成できませんでした（{e}）。文書全体の整合性の確認は限られます。")
+            # 第1段階: 読書メモ。節・図表は文書の構造と本文から機械的に作り、残りを 2 つの依頼で作る（仕様 7.3）
+            merge_notes(notes, structure_notes(doc, structure))
+            for c in chunks:  # 用語・略語は前の範囲の用語と照らすため順番に
+                self._stage(sid, "notes", c.index + 1, len(chunks))
+                prev = render_terms(notes, notes_budget) if notes["terms"] or notes["abbreviations"] else ""
+                outs, warns = self._notes_chunk(sid, doc, c, len(chunks), "terms", f"notes{c.index + 1}:terms",
+                                                prev_terms=prev)
+                for out in outs:
+                    merge_notes(notes, notes_from_terms(out))
+                self._add_notes(res, warns)
+            for outs, warns in self._parallel(sid, "notes", chunks, lambda c: self._notes_chunk(
+                    sid, doc, c, len(chunks), "facts", f"notes{c.index + 1}:facts")):
+                for out in outs:
+                    merge_notes(notes, notes_from_facts(out))
+                self._add_notes(res, warns)
+            abbreviation_usage(doc, notes)
+            # 第2段階: 精読（範囲が 1 つでも、メモを作ってからレビューする）
+            notes_text = fit_notes(notes, notes_budget)
+            for out in self._parallel(sid, "review", chunks, lambda c: self._review_chunk(
+                    sid, doc, c, len(chunks), f"review{c.index + 1}", notes_text=notes_text,
+                    full_text=full_text, want_cross=True)):
                 self._collect(out, raw_findings, citations, cross)
                 res.warnings += out["warnings"]
-            else:
-                for c in chunks:  # 第1段階は前のメモに依存するため順番に
-                    self._stage(sid, "notes", c.index + 1, len(chunks))
-                    prev = fit_notes(notes, notes_budget) if any(notes.values()) else ""
-                    try:
-                        out = self.llm.chat_json(prompts.notes_messages(self.profile, doc, c, len(chunks), prev),
-                                                 task=f"notes{c.index + 1}")
-                    except LLMTruncated as e:
-                        msg = f"{c.range_label(doc)} の読書メモを作成できませんでした（応答が出力の上限で切れたため）。" \
-                              "この範囲に関する文書全体の整合性の確認は限られます。"
-                        log.warning("%s: %s %s", sid, msg, e)
-                        res.warnings.append(msg)
-                        continue
-                    merge_notes(notes, out)
-                notes_text = fit_notes(notes, notes_budget)
-                for out in self._parallel(sid, "review", chunks, lambda c: self._review_chunk(
-                        sid, doc, c, len(chunks), f"review{c.index + 1}", notes_text=notes_text,
-                        full_text=full_text, want_cross=True)):
-                    self._collect(out, raw_findings, citations, cross)
-                    res.warnings += out["warnings"]
             self.paths.write_json(sid, "notes.json", notes)
             self._stage(sid, "consistency")
             confirmed, record = check_consistency(
@@ -193,7 +239,7 @@ class Reviewer:
                 self._collect(out, raw_findings, citations, cross)
                 res.warnings += out["warnings"]
                 for s in out["summaries"]:
-                    notes["page_summaries"].append({"loc": "", "summary": s})
+                    notes["page_summaries"].append({"range": None, "summary": s})
 
         # 参考文献
         ref_aspect = self.profile.reference_aspect
@@ -208,7 +254,7 @@ class Reviewer:
             for note in outcome.notes:
                 log.warning("%s: %s", sid, note)
                 self.events.emit("warning", student_id=sid, message=note)
-            res.warnings += outcome.notes
+            res.operator_notes += outcome.notes
             for f in outcome.findings:
                 f["aspect"] = ref_aspect
                 f["_source"] = "reference"
@@ -242,9 +288,7 @@ class Reviewer:
           2. 応答から何も救えないほど切れた（LLMTruncated）なら、範囲を前後に分けて読み直す
         """
         rc = self.cfg.review
-        agg: dict[str, Any] = {"findings": [], "citations": [], "cross_issues": [], "notes": [], "summaries": [],
-                               "warnings": [], "notes_incomplete": False}
-        with_notes = bool(kw.get("with_notes"))
+        agg: dict[str, Any] = {"findings": [], "citations": [], "cross_issues": [], "summaries": [], "warnings": []}
         try:
             out = self.llm.chat_json(prompts.review_messages(
                 self.profile, doc, chunk, n_chunks, style=self.style, max_findings=rc.max_findings_per_call, **kw),
@@ -258,17 +302,13 @@ class Reviewer:
                         sid, chunk.range_label(doc))
             for k, part in enumerate(parts, start=1):
                 sub = self._review_chunk(sid, doc, part, n_chunks, f"{task}.{k}", depth + 1, **kw)
-                for key in ("findings", "citations", "cross_issues", "notes", "summaries", "warnings"):
+                for key in ("findings", "citations", "cross_issues", "summaries", "warnings"):
                     agg[key] += sub[key]
-                agg["notes_incomplete"] = agg["notes_incomplete"] or sub["notes_incomplete"]
             return agg
 
         self._absorb(agg, out)
-        if with_notes and (out.get("_partial") or not isinstance(out.get("notes"), dict)):
-            agg["notes_incomplete"] = True
         rounds = 0
         incomplete = False
-        cont_kw = {k: v for k, v in kw.items() if k != "with_notes"}
         while out.get("more") or out.get("_partial"):
             if rounds >= rc.max_continuations:
                 incomplete = True
@@ -278,7 +318,7 @@ class Reviewer:
             try:
                 out = self.llm.chat_json(prompts.review_messages(
                     self.profile, doc, chunk, n_chunks, style=self.style, max_findings=rc.max_findings_per_call,
-                    already=self._already(agg), **cont_kw), task=f"{task}:more{rounds}")
+                    already=self._already(agg), **kw), task=f"{task}:more{rounds}")
             except LLMTruncated as e:
                 log.warning("%s: 続きの依頼の応答も出力の上限で切れました（%s）: %s", sid, task, e)
                 incomplete = True
@@ -286,9 +326,44 @@ class Reviewer:
             if not self._absorb(agg, out):
                 break
         if incomplete:
-            agg["warnings"].append(f"{chunk.range_label(doc)} は指摘が多く、すべてを出し切れなかった可能性があります"
+            agg["warnings"].append(f"{chunk.range_marker(doc)} は指摘が多く、すべてを出し切れなかった可能性があります"
                                    f"（続きの依頼 {rounds} 回）。")
         return agg
+
+    def _notes_chunk(self, sid: str, doc: Document, chunk: Chunk, n_chunks: int, kind: str, task: str,
+                     depth: int = 0, prev_terms: str = "") -> tuple[list[dict[str, Any]], list[str]]:
+        """1 つの範囲の読書メモ（kind = terms / facts）。応答が出力の上限で切れたら範囲を前後に分けて作り直す。
+
+        戻り値は (応答の一覧, 注意事項)。分けられないほど短い範囲で切れた場合は、救えた分だけを使う。
+        """
+        rc = self.cfg.review
+        msgs = prompts.notes_messages(self.profile, doc, chunk, n_chunks, kind, prev_terms)
+        out: dict[str, Any] | None = None
+        try:
+            out = self.llm.chat_json(msgs, task=task)
+        except LLMTruncated:
+            out = None
+        if out is not None and not out.get("_partial"):
+            return [out], []
+        parts = split_chunk(doc, chunk, rc.max_images_per_chunk if self.cfg.llm.vision else 0) \
+            if depth < rc.max_split_depth else [chunk]
+        if len(parts) >= 2:
+            log.warning("%s: 読書メモの応答が出力の上限に収まらないため、範囲（%s）を前後に分けて作り直します（%s）",
+                        sid, chunk.range_label(doc), task)
+            outs: list[dict[str, Any]] = []
+            warns: list[str] = []
+            for k, part in enumerate(parts, start=1):
+                o, w = self._notes_chunk(sid, doc, part, n_chunks, kind, f"{task}.{k}", depth + 1, prev_terms)
+                outs += o
+                warns += w
+            return outs, warns
+        what = "用語・略語" if kind == "terms" else "要約・数値・事実"
+        op = (f"{chunk.range_label(doc)} の読書メモ（{what}）が" +
+              ("一部しか作れませんでした" if out is not None else "作れませんでした") + "（応答が出力の上限で切れたため）。")
+        log.warning("%s: %s", sid, op)
+        stu = (f"{chunk.range_marker(doc)} は、文書全体にまたがる確認（表記ゆれ・数値の食い違いなど）が"
+               "十分にできていない可能性があります。")
+        return ([out] if out is not None else []), [{"student": stu, "operator": op}]
 
     @staticmethod
     def _finding_key(f: dict[str, Any]) -> tuple:
@@ -311,8 +386,6 @@ class Reviewer:
                 agg["citations"].append(c)
                 added += 1
         agg["cross_issues"] += [x for x in out.get("cross_issues") or [] if isinstance(x, dict)]
-        if isinstance(out.get("notes"), dict):
-            agg["notes"].append(out["notes"])
         if out.get("summary"):
             agg["summaries"].append(str(out["summary"]))
         return added
@@ -321,7 +394,7 @@ class Reviewer:
     def _already(agg: dict[str, Any]) -> list[str]:
         lines = []
         for f in agg["findings"]:
-            pos = " ".join(str(x) for x in (f.get("page") and f"p.{f.get('page')}", f.get("para") and f"[{f.get('para')}]") if x)
+            pos = " ".join(str(x) for x in (f.get("page") and f"p.{f.get('page')}", f.get("para") and marker(_int(f.get("para")) or 0)) if x)
             lines.append(f"- 指摘 {pos} 「{str(f.get('quote', ''))[:30]}」 {str(f.get('problem', ''))[:40]}")
         for c in agg["citations"]:
             lines.append(f"- 引用 {c.get('ref')} 「{str(c.get('quote', ''))[:30]}」")
@@ -356,7 +429,8 @@ class Reviewer:
         for c in out.get("citations") or []:
             if isinstance(c, dict) and c.get("ref"):
                 citations.append(Citation(str(c["ref"]), _page(c.get("page")), _int(c.get("para")),
-                                          str(c.get("quote", "") or ""), str(c.get("claim", "") or "")))
+                                          strip_markers(str(c.get("quote", "") or "")),
+                                          strip_markers(str(c.get("claim", "") or ""))))
         for x in out.get("cross_issues") or []:
             if isinstance(x, dict):
                 cross.append(x)
@@ -372,10 +446,29 @@ class Reviewer:
             para = _int(r.get("para")) if doc.unit else None
             others = [str(o).strip() for o in (r.get("others") or []) if str(o).strip()] \
                 if isinstance(r.get("others"), list) else []
-            out.append(Finding(a.id, page, para, doc.position(page, para), str(r.get("location", "") or ""),
-                               str(r.get("quote", "") or "").strip(), str(r.get("problem", "") or "").strip(),
-                               str(r.get("suggestion", "") or "").strip(), r.get("_source", "review"),
-                               others=others[:self.cfg.review.similar_examples]))
+            # 文の中の位置は内部の目印（@12）に揃えて持つ。利用者向けの表記は結果ファイルを作るときに作る
+            words = lambda k: normalize_prose(str(r.get(k, "") or "").strip(), doc.unit)  # noqa: E731
+            quote = strip_markers(str(r.get("quote", "") or "").strip())
+            quote_note = ""
+            if quote and doc.unit:
+                # 引用を原文と照らし合わせる。別の段落にあれば位置を直し、少し違えば原文どおりに直す
+                found, fixed = doc.locate_quote(quote, para)
+                if found is not None and found != para:
+                    para = found
+                    i = doc.find_block(para)
+                    page = doc.blocks[i].page if doc.has_pages and i is not None else page
+                if fixed:
+                    quote = fixed
+                elif fixed == "":
+                    quote_note = "引用は原文の該当箇所と一致しませんでした。位置と内容を確かめてください。"
+            # location は、プログラムが付けた説明（参考文献の確認の「引用 [2]」など）だけを使う。
+            # LLM が書いた手がかりは位置と重なる（節の名前・段落番号）ので表示しない
+            source = r.get("_source", "review")
+            location = str(r.get("location", "") or "") if source == "reference" else ""
+            out.append(Finding(a.id, page, para, location, quote, words("problem"), words("suggestion"), source,
+                               others=[to_loc(o) or normalize_prose(o, doc.unit)
+                                       for o in others[:self.cfg.review.similar_examples]],
+                               quote_note=quote_note))
         return dedupe([f for f in out if f.problem])
 
     def _save_source(self, sid: str, name: str, data: bytes | str) -> str:
@@ -394,7 +487,7 @@ class Reviewer:
         counts = "、".join(f"{a.name} {sum(1 for f in res.findings if f.aspect == a.id)}件" for a in self.profile.aspects)
         lines = [f"観点別の件数: {counts}"]
         for f in res.findings[:40]:
-            lines.append(f"- [{f.number}] {f.position} {f.problem[:100]}")
+            lines.append(f"- [{f.number}] {loc_text((f.page, f.para))} {f.problem[:100]}")
         verdicts = [v["verdict"] for c in res.ref_checks for v in c.get("verdicts", [])]
         refs_text = (f"文献 {len(res.ref_checks)} 件、引用の照合: " +
                      "、".join(f"{k} {verdicts.count(k)}件" for k in ("一致", "一部不一致", "不一致", "確認不能") if verdicts.count(k))

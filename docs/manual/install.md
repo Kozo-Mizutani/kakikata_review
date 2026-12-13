@@ -9,8 +9,8 @@
 |---|---|
 | OS | Windows 10/11、Linux（macOS でも動作する見込みですが未確認） |
 | Python | 3.10 以上 |
-| LLM | OpenAI 互換の Chat Completions API（`POST <URL>/chat/completions`）を提供するローカル LLM サーバ。例: vLLM、llama.cpp server、Ollama（OpenAI 互換モード）、LM Studio など |
-| LLM のコンテキスト長 | 150k トークン以上を推奨（256k、1M も可）。短いモデルでも動作しますが、長い文書は分割が細かくなります |
+| LLM | OpenAI 互換の Chat Completions API（`POST <URL>/chat/completions`）を提供するローカル LLM サーバ。例: vLLM、llama.cpp server、Ollama（OpenAI 互換モード）、LM Studio、strata など |
+| LLM のコンテキスト長 | 64k トークン以上を推奨。短いモデルでも動作するかもしれませんが、分割が細かくなるため処理時間を要し、検出精度も低下する可能性があります |
 | ネットワーク | LLM サーバに接続できること。参考文献の確認を行う場合は、インターネット（http/https、ポート 80/443）に接続できること |
 
 > クラウドの LLM サービスは使用しない前提で設計しています。学生の文書と、取得した参考文献の本文は、学校や研究室などで管理するローカル LLM にのみ送ります。
@@ -52,7 +52,7 @@ python3 -m venv .venv
 .venv/bin/kakikata-review --version
 ```
 
-`kakikata-review 0.1.0` のように表示されればインストールは完了です。
+`kakikata-review 0.2.0` のように表示されればインストールは完了です。
 以降、`kakikata-review` は仮想環境のコマンド（`.venv\Scripts\kakikata-review` / `.venv/bin/kakikata-review`）を指します。仮想環境を有効にしておくと `kakikata-review` だけで実行できます（Windows: `.venv\Scripts\Activate.ps1`、Linux: `source .venv/bin/activate`）。
 
 > フォルダがネットワークドライブなどでシンボリックリンクを作れない場合、仮想環境の作成に失敗することがあります。その場合は仮想環境を別の場所に作ってください（例: `python3 -m venv --copies /tmp/venv`）。
@@ -91,8 +91,9 @@ kakikata-review --validate
 
 | 表示 | 意味 |
 |---|---|
-| `OK 接続成功` | 設定と LLM への接続に問題ありません |
-| `接続成功（ただしモデル … は一覧にありません …）` | 接続はできましたが、モデル名がサーバの一覧と一致しません。`llm.model` を確認してください |
+| `OK 接続成功（モデルの応答 n 秒）` | 設定と LLM への接続に問題ありません。確認のため、モデルに短い依頼を 1 回送っています。モデルがまだ読み込まれていないサーバ（Ollama など）では、ここで読み込まれるため時間がかかることがあります |
+| `接続成功（… ただしモデル … は一覧にありません …）` | モデルは応答しましたが、モデル名がサーバの一覧と一致しません（サーバが別名で受け付けている可能性があります）。`llm.model` を確認してください |
+| `エラー: LLM 接続: … モデル … が応答しません` | サーバにはつながりましたが、モデルが応答しません。モデル名の誤り、モデルがサーバにない、メモリ不足で読み込めないなどが考えられます |
 | `エラー: llm.base_url が設定されていません` など | 設定ファイルの該当項目を確認してください |
 | `エラー: LLM 接続: …` | LLM サーバのアドレス・ポート・API キーを確認してください |
 | `注意: エージェントの識別情報 … が未設定のため …` | 参考文献の Web 確認は行われません（意図どおりなら問題ありません） |

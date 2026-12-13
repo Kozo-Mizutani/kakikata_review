@@ -73,26 +73,23 @@ class FakeLLM:
             if task.startswith(prefix):
                 return resp(messages) if callable(resp) else resp
         text = messages[-1]["content"] if isinstance(messages[-1]["content"], str) else messages[-1]["content"][0]["text"]
-        if task.startswith("review+notes") or task.startswith("review"):
-            out: dict[str, Any] = {
+        if task.startswith("review"):
+            return {
                 "findings": [{"aspect": "typo", "page": None, "para": 2, "location": "第2段落",
                               "quote": "誤植があります", "problem": "誤字", "suggestion": "修正する"}],
                 "citations": [{"ref": "[1]", "page": None, "para": 3, "quote": "文献[1]によれば",
                                "claim": "空は青い"}],
-                "summary": "要約",
+                "summary": "要約", "cross_issues": [],
             }
-            if task.startswith("review+notes"):
-                out["notes"] = {"terms": [{"term": "ユーザー", "forms": [{"form": "ユーザー", "locs": ["段落1"]},
-                                                                       {"form": "ユーザ", "locs": ["段落4"]}]}],
-                                "facts": [{"subject": "被験者数", "value": "20名", "loc": "段落1"},
-                                          {"subject": "被験者数", "value": "30名", "loc": "段落4"}],
-                                "page_summaries": [{"loc": "段落1〜5", "summary": "テスト文書"}]}
-            else:
-                out["cross_issues"] = []
-            return out
+        if task.startswith("notes") and ":terms" in task:
+            return {"terms": [{"term": "ユーザー", "form": "ユーザー", "locs": ["段落1"]},
+                              {"term": "ユーザー", "form": "ユーザ", "locs": ["段落4"]}],
+                    "abbreviations": []}
         if task.startswith("notes"):
-            return {"terms": [{"term": "ユーザー", "forms": [{"form": "ユーザー", "locs": ["p.1"]}]}],
-                    "page_summaries": [{"loc": "p.1", "summary": "要約"}]}
+            return {"summaries": [{"loc": "段落1〜5", "summary": "テスト文書"}],
+                    "facts": [{"subject": "被験者数", "value": "20名", "loc": "段落1"},
+                              {"subject": "被験者数", "value": "30名", "loc": "段落4"}],
+                    "claims": []}
         if task.startswith("consistency:global"):
             return {"candidates": [{"type": "主張の矛盾", "description": "目的と結論が対応しない", "locs": ["段落1"]}]}
         if task.startswith("consistency:verify"):
@@ -103,7 +100,7 @@ class FakeLLM:
         if task.startswith("references:parse"):
             refs = []
             for line in text.splitlines():
-                m = re.match(r"\[\d+\]\s*\[(\d+)\]\s*(.*)", line)
+                m = re.match(r"@\d+\s*\[(\d+)\]\s*(.*)", line)
                 if m:
                     refs.append({"label": m.group(1), "raw": f"[{m.group(1)}] {m.group(2)}", "title": "", "url": ""})
             return {"references": refs}

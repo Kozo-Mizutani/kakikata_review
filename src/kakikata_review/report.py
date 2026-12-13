@@ -1,6 +1,8 @@
 """結果の出力: 学生ごとの結果ファイル（Markdown / Word）と summary.csv（仕様 11 章）。
 
 Markdown と Word は同じ内容・同じ順序で書く。表の行の組み立ては共通の関数（_finding_rows など）で行う。
+位置（指摘の位置、同様の箇所の例、文の中の @12、参考文献の照合結果、用語・表記一覧）は、処理の途中では段落番号
+（とページ）のまま持ち、ここで StudentResult.layout（extract.Layout）を通して利用者向けの表記にする（仕様 8.3）。
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
+from .extract import Layout
 from .model import Finding, StudentResult
 from .profiles import Profile, Rubric
 from .workspace import atomic_write
@@ -52,19 +55,39 @@ def _basic_pairs(res: StudentResult, profile: Profile, model: str, run_id: str, 
 FINDING_HEADER = ["項番", "位置", "対象の文言", "問題点", "改善案"]
 
 
-def _finding_rows(items: list[Finding]) -> list[list[str]]:
+def _layout(res: StudentResult) -> Layout:
+    """位置の表記を作る配置。文書を読む前に止まった場合などは、段落番号だけで示す。"""
+    if isinstance(res.layout, Layout):
+        return res.layout
+    unit = (res.file_info or {}).get("unit", "段落") if res.file_info else "段落"
+    return Layout(unit, bool((res.file_info or {}).get("pages")))
+
+
+def _problem_text(f: Finding, lay: Layout) -> str:
+    """表示用の問題点。同様の箇所があれば、見直しを促す一文を添える。"""
+    text = lay.display_prose(f.problem)
+    if not f.others:
+        return text
+    examples = "、".join(lay.display_loc(o) for o in f.others)
+    return f"{text}\n同様の箇所がほかにもあります（例: {examples} など）。文書全体を見直してください。"
+
+
+def _finding_rows(items: list[Finding], lay: Layout) -> list[list[str]]:
     rows = []
     for f in items:
-        pos = f.position + (f"\n{f.location}" if f.location else "") + (f"\n（{SIMILAR_MARK}）" if f.others else "")
-        rows.append([f.number, pos, f.quote, f.problem_text, f.suggestion])
+        pos = lay.display_position(f.page, f.para) + (f"\n{f.location}" if f.location else "") + \
+            (f"\n（{SIMILAR_MARK}）" if f.others else "")
+        quote = f.quote + (f"\n（{f.quote_note}）" if f.quote_note else "")
+        rows.append([f.number, pos, quote, _problem_text(f, lay), lay.display_prose(f.suggestion)])
     return rows
 
 
-def _ref_rows(res: StudentResult) -> list[list[str]]:
+def _ref_rows(res: StudentResult, lay: Layout) -> list[list[str]]:
     rows = []
     for c in res.ref_checks:
         vs = c.get("verdicts") or []
-        judge = "、".join(f"{v['position']}: {v['verdict']}" for v in vs[:6]) + (" ほか" if len(vs) > 6 else "")
+        where = lambda v: v["position"] if "position" in v else lay.display_position(v.get("page"), v.get("para"))  # noqa: E731
+        judge = "、".join(f"{where(v)}: {v['verdict']}" for v in vs[:6]) + (" ほか" if len(vs) > 6 else "")
         status = c.get("fetch_status", "")
         if c.get("crossref"):
             status += f"\n{c['crossref']}"
@@ -72,11 +95,13 @@ def _ref_rows(res: StudentResult) -> list[list[str]]:
     return rows
 
 
-def _glossary_rows(res: StudentResult) -> list[list[str]]:
+def _glossary_rows(res: StudentResult, lay: Layout) -> list[list[str]]:
     rows = []
     for e in res.glossary:
-        forms = "\n".join(f"{f['form']}（{f['count']}箇所: {', '.join(f['locs'])}）" for f in e["forms"])
-        rows.append(["あり" if e["variant"] else "", e["term"], forms, e.get("preferred", ""), e.get("defined_at", "")])
+        forms = "\n".join(f"{f['form']}（{f['count']}箇所: {', '.join(lay.display_loc(x) for x in f['locs'])}）"
+                          for f in e["forms"])
+        defined = lay.display_loc(e["defined_at"]) if e.get("defined_at") else ""
+        rows.append(["あり" if e["variant"] else "", e["term"], forms, e.get("preferred", ""), defined])
     return rows
 
 
@@ -102,6 +127,7 @@ def _md_table(header: list[str], rows: list[list[Any]]) -> str:
 def student_markdown(res: StudentResult, profile: Profile, rubric: Rubric | None, model: str, run_id: str,
                      when: str | None = None) -> str:
     when = when or datetime.now().strftime("%Y-%m-%d %H:%M")
+    lay = _layout(res)
     meta: dict[str, Any] = {
         "student_id": res.student_id, "file": res.file_info.get("file") if res.file_info else
         [Path(f).name for f in res.files], "status": res.status, "evaluated_at": when, "profile": profile.id,
@@ -135,24 +161,25 @@ def student_markdown(res: StudentResult, profile: Profile, rubric: Rubric | None
     for i, a in enumerate(profile.aspects, start=1):
         out += [f"## {i}. {a.name}", ""]
         items = [f for f in res.findings if f.aspect == a.id]
-        out += [_md_table(FINDING_HEADER, _finding_rows(items)) if items else "指摘なし", ""]
+        out += [_md_table(FINDING_HEADER, _finding_rows(items, lay)) if items else "指摘なし", ""]
 
     if rubric and res.rubric:
         out += ["## ルーブリック評価", "",
-                _md_table(["規準", "レベル", "根拠"], [[c["name"], c["level"], c["reason"]] for c in res.rubric["criteria"]]),
+                _md_table(["規準", "レベル", "根拠"], [[c["name"], c["level"], lay.display_prose(c["reason"])]
+                                                     for c in res.rubric["criteria"]]),
                 "", f"**総合評価:** {res.rubric.get('overall', '')}", "", "### コメント", "",
-                res.rubric.get("comment", ""), ""]
+                lay.display_prose(res.rubric.get("comment", "")), ""]
 
     if res.ref_checks:
         out += ["## 参考文献チェック詳細", "",
-                _md_table(["文献", "記載", "取得・確認状況", "引用箇所数", "照合結果"], _ref_rows(res)), ""]
+                _md_table(["文献", "記載", "取得・確認状況", "引用箇所数", "照合結果"], _ref_rows(res, lay)), ""]
 
     if res.warnings:
-        out += ["## 注意事項", ""] + [f"- {w}" for w in res.warnings] + [""]
+        out += ["## 注意事項", ""] + [f"- {lay.display_prose(w)}" for w in res.warnings] + [""]
 
     if res.glossary:
         out += ["## 付録：用語・表記一覧", "", GLOSSARY_NOTE, "",
-                _md_table(["表記ゆれ", "用語", "表記（出現箇所）", "推奨表記", "定義の位置"], _glossary_rows(res)), ""]
+                _md_table(["表記ゆれ", "用語", "表記（出現箇所）", "推奨表記", "定義の位置"], _glossary_rows(res, lay)), ""]
     return "\n".join(out)
 
 
@@ -228,6 +255,7 @@ def _kv_table(doc, pairs: list[tuple[str, str]]) -> None:
 def student_docx_bytes(res: StudentResult, profile: Profile, rubric: Rubric | None, model: str, run_id: str,
                        when: str | None = None) -> bytes:
     when = when or datetime.now().strftime("%Y-%m-%d %H:%M")
+    lay = _layout(res)
     doc = DocxDocument()
     _set_font(doc)
     sec = doc.sections[0]
@@ -269,32 +297,32 @@ def student_docx_bytes(res: StudentResult, profile: Profile, rubric: Rubric | No
         if not items:
             doc.add_paragraph("指摘なし")
             continue
-        _table(doc, FINDING_HEADER, _finding_rows(items), [1.4, 3.2, 6.0, 7.2, 7.2])
+        _table(doc, FINDING_HEADER, _finding_rows(items, lay), [1.4, 3.2, 6.0, 7.2, 7.2])
 
     if rubric and res.rubric:
         doc.add_heading("ルーブリック評価", level=1)
         _table(doc, ["規準", "レベル", "根拠"],
-               [[c["name"], c["level"], c["reason"]] for c in res.rubric["criteria"]], [5, 2.5, 17.5])
+               [[c["name"], c["level"], lay.display_prose(c["reason"])] for c in res.rubric["criteria"]], [5, 2.5, 17.5])
         doc.add_paragraph()
         p = doc.add_paragraph()
         p.add_run("総合評価: ").bold = True
         p.add_run(res.rubric.get("overall", ""))
         doc.add_heading("コメント", level=2)
-        doc.add_paragraph(res.rubric.get("comment", ""))
+        doc.add_paragraph(lay.display_prose(res.rubric.get("comment", "")))
 
     if res.ref_checks:
         doc.add_heading("参考文献チェック詳細", level=1)
-        _table(doc, ["文献", "記載", "取得・確認状況", "引用箇所数", "照合結果"], _ref_rows(res), [1.6, 8.5, 6.0, 1.8, 7.1])
+        _table(doc, ["文献", "記載", "取得・確認状況", "引用箇所数", "照合結果"], _ref_rows(res, lay), [1.6, 8.5, 6.0, 1.8, 7.1])
 
     if res.warnings:
         doc.add_heading("注意事項", level=1)
         for w in res.warnings:
-            doc.add_paragraph(w, style="List Bullet")
+            doc.add_paragraph(lay.display_prose(w), style="List Bullet")
 
     if res.glossary:
         doc.add_heading("付録：用語・表記一覧", level=1)
         doc.add_paragraph(GLOSSARY_NOTE)
-        _table(doc, ["表記ゆれ", "用語", "表記（出現箇所）", "推奨表記", "定義の位置"], _glossary_rows(res),
+        _table(doc, ["表記ゆれ", "用語", "表記（出現箇所）", "推奨表記", "定義の位置"], _glossary_rows(res, lay),
                [1.8, 4.5, 12, 3, 3.7])
     return done()
 
@@ -315,7 +343,7 @@ def summary_rows(results: list[StudentResult], rubric: Rubric | None) -> tuple[l
     header = ["学籍番号", "指摘項目数"]
     if rubric:
         header += [c.name for c in rubric.criteria] + ["総合評価", "コメント"]
-    header.append("備考")
+    header += ["備考", "運用者向けの注意"]
     rows = []
     for r in sorted(results, key=lambda r: r.student_id):
         row = [r.student_id, str(r.finding_count) if r.status == "ok" else ""]
@@ -327,6 +355,7 @@ def summary_rows(results: list[StudentResult], rubric: Rubric | None) -> tuple[l
         if r.message and r.status != "ok":
             note = f"{note}: {r.message}" if note else r.message
         row.append(note)
+        row.append(" / ".join(r.operator_notes))
         rows.append(row)
     return header, rows
 

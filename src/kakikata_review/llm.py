@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import random
 import re
 import threading
 import time
@@ -22,12 +23,29 @@ class LLMError(Exception):
 
 
 class LLMTruncated(LLMError):
-    """応答が出力の上限（max_output_tokens）で打ち切られた。同じ依頼を繰り返しても結果は変わらない。"""
+    """応答が出力の上限（max_output_tokens）で打ち切られ、答えが得られなかった（temperature を上げた送り直しも含めて）。"""
 
 
 TRUNCATED_HINT = ("LLM の応答が出力の上限（llm.max_output_tokens）で打ち切られました。"
                   "llm.max_output_tokens を増やすか、モデルの思考（thinking）モードを無効にしてください"
                   "（llm.extra_body で指定。方法はサーバによる）")
+# 応答が出力の上限で切れて答えが得られなかった依頼は、temperature を t → t + (1 − t) × p と上げて送り直す（仕様 7.4）。
+# temperature が低すぎると同じ内容の繰り返し（思考が止まらないなど）を招くモデルがあるため。1 に近づける
+# （モデルの確率分布をそのまま使う方向）だけで、特定のモデルの推奨値には依存しない。設定では変えない。
+TEMPERATURE_STEP = 0.3        # p
+TEMPERATURE_RETRIES = 2       # 0.2 → 0.44 → 0.61
+
+
+def raised_temperature(t: float, p: float = TEMPERATURE_STEP) -> float:
+    """送り直しの temperature（1 との差を (1 − p) 倍に縮める）。"""
+    return t + (1 - t) * p
+
+
+def base_task(task: str) -> str:
+    """送り直し（:t1 など）と形式の再要求（:retry）の印を除いた task。"""
+    return re.sub(r"(:t\d+)?(:retry)?$", "", task)
+
+
 _TRUNCATED_RE = re.compile(r"finish_reason\W{0,6}length|structured_output_failed|increase the output budget", re.I)
 
 
@@ -174,6 +192,64 @@ class LLMClient:
         self._inflight = {s: 0 for s in self.servers}
         self._next = 0
         self.usage = {"calls": 0, "failed": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0}
+        self.records: list[tuple[str, int, int]] = []   # (task, 送った文字数, 入力トークン数)。切り捨ての検出用
+        self.thinking_exhausted: list[str] = []          # 思考だけで出力の上限に達し、答えが書かれなかった呼び出しの task
+        # temperature を上げて送り直した依頼: (task, 送り直しの回数, 最後の temperature, 答えが得られたか)
+        self.temperature_retries: list[tuple[str, int, float, bool]] = []
+
+    def suspect_truncations(self, since: int = 0) -> list[str]:
+        """入力が黙って切り捨てられた可能性のある呼び出し（仕様 7.1）。
+
+        サーバによっては、入力がサーバ側のコンテキストより長いとエラーにせず前の方を捨てる（Ollama の既定など）。
+        文字数あたりの入力トークン数は同じ文書・同じ言語ではほぼ一定なので、ほかの呼び出しの半分未満なら疑う。
+        言語やモデルの分割の仕方に依存しないよう、同じ実行の中の比較だけで判断する。
+        """
+        with self._lock:
+            recs = list(self.records)
+        ratios = sorted(t / c for _, c, t in recs if c >= 200 and t > 0)
+        if len(ratios) < 3:
+            return []
+        ref = ratios[len(ratios) * 3 // 4]
+        out = []
+        for task, chars, tokens in recs[since:]:
+            if chars >= 2000 and tokens > 0 and tokens / chars < 0.5 * ref:
+                out.append(f"{task}（{chars} 字に対して入力 {tokens} トークン。ほかの依頼の半分未満）")
+        return out
+
+    def check_context(self, chars: int) -> str:
+        """設定したコンテキストに近い長さの依頼が切り捨てられずに届くかを確かめる（--validate --check-context）。
+
+        先頭に合言葉を書き、長い埋め草の後で合言葉を尋ねる。前の方が捨てられていれば答えられない。
+        """
+        word = "".join(random.choice("アイウエオカキクケコサシスセソ") for _ in range(6))
+        filler = "これはコンテキストの長さを確かめるための埋め草の文です。"
+        n = max(0, (chars - 200) // len(filler))
+        text = f"合言葉は「{word}」です。覚えておいてください。\n" + filler * n + \
+               "\n最初に示した合言葉を、かぎ括弧なしでそのまま答えてください。"
+        body = {"model": self.cfg.model, "messages": [{"role": "user", "content": text}],
+                "max_tokens": min(4096, self.cfg.max_output_tokens), **self.cfg.extra_body}
+        notes = []
+        for server in self.servers:
+            start = time.monotonic()
+            try:
+                r = requests.post(server + "/chat/completions", headers=self._headers(), json=body, timeout=self.cfg.timeout)
+            except requests.RequestException as e:
+                raise LLMError(f"{server}: 接続できません: {e}") from e
+            if r.status_code != 200:
+                raise LLMError(f"{server}: {len(text)} 字の依頼にエラーが返りました（HTTP {r.status_code}: {r.text[:300]}）。"
+                               "サーバのコンテキスト長を確かめてください")
+            try:
+                data = r.json()
+                answer = data["choices"][0]["message"].get("content") or ""
+            except (ValueError, KeyError, IndexError, TypeError) as e:
+                raise LLMError(f"{server}: 応答の形式が不正です: {r.text[:300]}") from e
+            tokens = (data.get("usage") or {}).get("prompt_tokens", "?")
+            if word not in answer:
+                raise LLMError(f"{server}: {len(text)} 字（入力 {tokens} トークン）の依頼の先頭が届いていない可能性があります"
+                               "（合言葉を答えられませんでした）。サーバのコンテキスト長が llm.context_length より小さくないか"
+                               "確かめてください（Ollama ではコンテキストを指定したモデルを作るなど）")
+            notes.append(f"{server}: {len(text)} 字（入力 {tokens} トークン）が届くことを確認（{time.monotonic() - start:.0f} 秒）")
+        return "、".join(notes)
 
     def _acquire(self, avoid: set[str]) -> str:
         """処理中の件数が最も少ないサーバを選ぶ（同数なら順番に）。avoid は今回すでに失敗したサーバ。"""
@@ -197,12 +273,13 @@ class LLMClient:
             h["Authorization"] = f"Bearer {key}"
         return h
 
-    def chat(self, messages: list[dict[str, Any]], json_mode: bool = False, task: str = "") -> str:
+    def chat(self, messages: list[dict[str, Any]], json_mode: bool = False, task: str = "",
+             temperature: float | None = None) -> str:
         self.cancel.check()
         body: dict[str, Any] = {
             "model": self.cfg.model,
             "messages": messages,
-            "temperature": self.cfg.temperature,
+            "temperature": self.cfg.temperature if temperature is None else round(temperature, 4),
             "max_tokens": self.cfg.max_output_tokens,
             **self.cfg.extra_body,
         }
@@ -305,7 +382,12 @@ class LLMClient:
         except (ValueError, KeyError, IndexError, TypeError) as e:
             raise LLMError(f"LLM 応答の形式が不正です: {r.text[:300]}") from e
         usage = data.get("usage") or {}
+        sent = sum(len(m["content"]) if isinstance(m.get("content"), str) else
+                   sum(len(p.get("text", "")) for p in m.get("content") or [] if isinstance(p, dict))
+                   for m in messages)
         with self._lock:
+            if usage.get("prompt_tokens"):
+                self.records.append((task, sent, int(usage["prompt_tokens"])))
             self.usage["calls"] += 1
             self.usage["prompt_tokens"] += usage.get("prompt_tokens", 0) or 0
             self.usage["completion_tokens"] += usage.get("completion_tokens", 0) or 0
@@ -315,6 +397,9 @@ class LLMClient:
         self._local.finish = choice.get("finish_reason")
         if choice.get("finish_reason") == "length":
             log.warning("LLM 応答が max_output_tokens で打ち切られました (%s)", task)
+            if not content.strip():
+                with self._lock:
+                    self.thinking_exhausted.append(task)
         if self.recorder:
             self.recorder(task, messages, content, {"elapsed": round(elapsed, 2), "usage": usage,
                                                     "finish_reason": choice.get("finish_reason")})
@@ -323,11 +408,35 @@ class LLMClient:
     def chat_json(self, messages: list[dict[str, Any]], task: str = "") -> dict[str, Any]:
         """JSON の応答を辞書で返す。
 
-        応答が出力の上限で打ち切られた場合は、同じ依頼を繰り返さず、最後まで書かれた要素だけを救って
-        `_partial: True` を付けて返す（救えなければ LLMTruncated）。形式の誤りは 1 回だけ再要求する。
+        応答が出力の上限で打ち切られた場合は、最後まで書かれた要素だけを救って `_partial: True` を付けて返す。
+        何も救えなければ（思考だけで上限に達したなど）、temperature を上げて最大 TEMPERATURE_RETRIES 回送り直し、
+        それでも駄目なら LLMTruncated。形式の誤りは 1 回だけ再要求する。
         """
+        t = self.cfg.temperature
+        for k in range(TEMPERATURE_RETRIES + 1):
+            try:
+                out = self._chat_json_once(messages, task if k == 0 else f"{task}:t{k}", t)
+            except LLMTruncated:
+                if k == TEMPERATURE_RETRIES:
+                    with self._lock:
+                        self.temperature_retries.append((task, k, t, False))
+                    log.warning("temperature を上げて送り直しても、応答が出力の上限に収まりませんでした (%s)", task)
+                    raise
+                nt = raised_temperature(t)
+                log.warning("応答が出力の上限で切れて答えが得られなかったため、temperature を %.2f から %.2f に上げて"
+                            "送り直します (%s、%d 回目)", t, nt, task, k + 1)
+                t = nt
+                continue
+            if k:
+                with self._lock:
+                    self.temperature_retries.append((task, k, t, True))
+                log.info("temperature %.2f で送り直して答えが得られました (%s)", t, task)
+            return out
+        raise AssertionError("unreachable")
+
+    def _chat_json_once(self, messages: list[dict[str, Any]], task: str, temperature: float) -> dict[str, Any]:
         self._local.finish = None
-        text = self.chat(messages, json_mode=True, task=task)
+        text = self.chat(messages, json_mode=True, task=task, temperature=temperature)
         truncated = self._local.finish == "length"
         try:
             obj = parse_json(text)
@@ -343,7 +452,7 @@ class LLMClient:
             {"role": "user", "content": "直前の出力は有効な JSON ではありませんでした。指定した形式の JSON オブジェクトのみを出力し直してください。"},
         ]
         self._local.finish = None
-        text = self.chat(retry, json_mode=True, task=task + ":retry")
+        text = self.chat(retry, json_mode=True, task=task + ":retry", temperature=temperature)
         try:
             return parse_json(text)
         except ValueError as e:
@@ -375,21 +484,29 @@ class LLMClient:
         return f"接続成功（{len(self.servers)} 台）" + "".join(f"\n  {s}: {n}" for s, n in zip(self.servers, notes))
 
     def _check_server(self, server: str) -> str:
+        """モデルの一覧（取れれば）を確かめたうえで、短い依頼を必ず 1 回送る。
+
+        一覧だけでは、モデルが実際に応答できるか（名前の誤り、メモリ不足で読み込めないなど）が分からないため。
+        サーバがモデルを必要に応じて読み込む方式（Ollama など）では、この依頼でモデルが読み込まれる。
+        """
+        missing = ""
         try:
             r = requests.get(server + "/models", headers=self._headers(), timeout=15)
             if r.status_code == 200:
                 ids = [m.get("id") for m in (r.json().get("data") or []) if isinstance(m, dict)]
                 if ids and self.cfg.model not in ids:
-                    return f"接続成功（ただしモデル {self.cfg.model} は一覧にありません: {', '.join(map(str, ids[:10]))}）"
-                return "接続成功"
+                    missing = f"モデル {self.cfg.model} は一覧にありません: {', '.join(map(str, ids[:10]))}"
         except (requests.RequestException, ValueError):
             pass
         body = {"model": self.cfg.model, "messages": [{"role": "user", "content": "OK とだけ返答してください。"}],
                 "max_tokens": 16, **self.cfg.extra_body}
+        start = time.monotonic()
         try:
             r = requests.post(server + "/chat/completions", headers=self._headers(), json=body, timeout=self.cfg.timeout)
         except requests.RequestException as e:
             raise LLMError(f"接続できません: {e}") from e
         if r.status_code != 200:
-            raise LLMError(f"HTTP {r.status_code}: {r.text[:300]}")
-        return "接続成功"
+            raise LLMError(f"モデル {self.cfg.model} が応答しません（HTTP {r.status_code}: {r.text[:300]}）"
+                           + (f"。{missing}" if missing else ""))
+        elapsed = time.monotonic() - start
+        return f"接続成功（モデルの応答 {elapsed:.1f} 秒" + (f"。ただし{missing}" if missing else "") + "）"

@@ -40,6 +40,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--list-style-rules", action="store_true", help="表記ルールの一覧")
     p.add_argument("--show-config", action="store_true", help="最終的な設定を表示する")
     p.add_argument("--validate", action="store_true", help="設定と LLM 接続を確認する")
+    p.add_argument("--check-context", action="store_true",
+                   help="--validate とともに使う。1 回に送る最大の長さの依頼が切り捨てられずに届くかも確かめる（時間がかかる）")
     p.add_argument("--json", action="store_true", help="一覧・確認の結果を JSON で出力する")
     p.add_argument("--events", choices=["jsonl"], help="標準出力に進捗イベントを出力する")
     p.add_argument("-v", "--verbose", action="store_true", help="詳細ログ")
@@ -132,7 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         conn = ""
         if not cfg.validate():
             try:
-                conn = LLMClient(cfg.llm).check_connection()
+                client = LLMClient(cfg.llm)
+                conn = client.check_connection()
+                if a.check_context:
+                    conn += "\nコンテキスト: " + client.check_context(cfg.llm.max_input_chars)
             except LLMError as e:
                 errors.append(f"LLM 接続: {e}")
         warns = cfg.warnings()

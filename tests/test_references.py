@@ -250,3 +250,38 @@ def test_discover_excludes_refs_folder(tmp_path, cfg):
     s = students[0]
     assert not s.multiple and [p.name for p in s.files] == ["report.docx"]
     assert s.refs_dir.name == "refs" and [p.name for p in s.ref_files] == ["1.pdf", "2.json"]
+
+
+def test_connected_markers_and_list_labels():
+    from kakikata_review.references import apply_list_labels, list_label
+    refs = [Reference(str(i), f"[{i}] 著者{i}：題名", ) for i in range(1, 6)]
+    assert [r.label for r in match_citation("[2][3][4][5]", refs)] == ["2", "3", "4", "5"]
+    assert [r.label for r in match_citation("[2]〜[4]", refs)] == ["2", "3", "4"]
+    org = [Reference("架空大学 情報基盤センター2026", "[6] 架空大学 情報基盤センター：学内無線 LAN の利用案内"),
+           Reference("x", "(7) 山田：題名"), Reference("y", "8) 佐藤：題名")]
+    assert apply_list_labels(org) == "bracket" and [r.label for r in org] == ["6", "7", "8"]
+    assert list_label("2020年の調査") is None
+
+
+def test_mechanical_citations_fill_llm_gaps(tmp_path, cfg):
+    """引用箇所は本文の [n] からも機械的に拾う（LLM の報告が欠けても照合でき、誤った指摘を出さない）。"""
+    from conftest import FakeLLM
+    from kakikata_review.extract import extract
+    from kakikata_review.profiles import load_profile
+    from kakikata_review.refcheck import check_references
+    from kakikata_review.references import Citation
+    p = tmp_path / "r.txt"
+    p.write_text("本文。先行研究[1]によれば空は青い。\n組織の案内[2]と表[3][4]。\n手順は次のとおり。\n(1) 準備する\n"
+                 "参考文献\n[1] 山田：空の色\n[2] 架空大学 情報基盤センター：案内\n[3] 佐藤：表\n[4] 鈴木：表\n",
+                 encoding="utf-8")
+    doc = extract(p, cfg.review)
+    llm = FakeLLM({"references:parse": {"references": [
+        {"label": "1", "raw": "[1] 山田：空の色"}, {"label": "架空大学2026", "raw": "[2] 架空大学 情報基盤センター：案内"},
+        {"label": "3", "raw": "[3] 佐藤：表"}, {"label": "4", "raw": "[4] 鈴木：表"}]}})
+    cfg.references.fetch = False
+    # LLM は [1] だけを報告し、[2][3][4] を拾い損ねた（応答が切れた場合など）
+    out = check_references(cfg, llm, load_profile("default"), doc, [Citation("[1]", None, 1, "先行研究[1]", "空は青い")],
+                           None, None)
+    problems = [f["problem"] for f in out.findings]
+    assert not any("見当たりません" in x or "検出できませんでした" in x for x in problems), problems
+    assert {c.label: c.citations for c in out.checks} == {"1": 1, "2": 1, "3": 1, "4": 1}

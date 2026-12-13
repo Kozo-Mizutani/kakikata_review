@@ -7,7 +7,7 @@ llm:
   # base_url: http://192.0.2.10:8000/v1, http://192.0.2.11:8000/v1
   model: your-model-name
   api_key: ""                            # 不要なら空。環境変数 KAKIKATA_REVIEW_API_KEY でも指定可
-  context_length: 256000                 # 150000 / 256000 / 1000000 など
+  context_length: 256000                 # 128000 / 256000 / 1000000 など（64000 以上を推奨）
   max_output_tokens: 16384
   vision: false                          # 図・画像も評価する場合は true（画像を扱えるモデルのみ）
 

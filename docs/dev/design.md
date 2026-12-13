@@ -4,7 +4,7 @@
 |---|---|
 | 版 | 1.7（2026-12-09） |
 | 対象 | `src/kakikata_review/` パッケージ（Python 3.10 以上）の実装。テストは `tests/` |
-| 関連 | 仕様書 `docs/dev/specification.md`（1.12 版）。本書は「どう作ったか」を、仕様書は「何をするか」を記す |
+| 関連 | 仕様書 `docs/dev/specification.md`（1.13 版）。本書は「どう作ったか」を、仕様書は「何をするか」を記す |
 
 ---
 
@@ -28,6 +28,7 @@ cli.py ──▶ runner.py ──▶ discover.py            （対象の検出�
                 ├──▶ workspace.py               （RunPaths: 出力先・ログ・記録）
                 ├──▶ review.py (Reviewer)       （学生 1 人分の処理）
                 │       ├──▶ extract.py         （抽出: Document / Block）
+                │       ├──▶ structure.py       （文書の構造: 見出し・図表の題名）
                 │       ├──▶ chunking.py        （分割: Chunk）
                 │       ├──▶ prompts.py         （プロンプト）──▶ llm.py（LLMClient）
                 │       ├──▶ notes.py           （読書メモ・表記ゆれ・用語一覧）
@@ -47,6 +48,7 @@ cli.py ──▶ runner.py ──▶ discover.py            （対象の検出�
 | `workspace.py` | `RunPaths`、`setup_logging()` | 実行ID、`result/`・`_work/` のパス、ファイル出力の記録、ログ設定 |
 | `events.py` | `Events`、`CancelToken`、`Cancelled` | 進捗イベントの通知、取り消し |
 | `extract.py` | `Document`、`Block`、`extract()` | 対象ファイルのテキスト・画像の抽出と、位置の表記 |
+| `structure.py` | `Structure`、`read_structure()`、`apply_structure()` | 文書の構造（見出しと階層、図表の題名）の LLM による読み取りと照合、失敗時の見出しスタイルによる見分け |
 | `chunking.py` | `Chunk`、`make_chunks()` | 文書を LLM に渡す範囲に分割 |
 | `llm.py` | `LLMClient`、`ChatModel`、`parse_json()` | OpenAI 互換 API の呼び出し、複数サーバへの振り分け、再試行、JSON の取り出し |
 | `prompts.py` | `*_messages()` | すべてのプロンプトの組み立て |
@@ -73,8 +75,10 @@ Document
  ├─ page_count
  ├─ warnings: list[str]
  └─ blocks: list[Block]
-      Block(no, page, text, image_count, images, heading)
+      Block(no, page, text, image_count, images, heading, hints)
 ```
+
+- `heading` は見出しかどうか。抽出時は見出しスタイル（表示名・アウトラインレベル）で決め、文書の構造の読み取り（`structure.apply_structure()`）の結果で置き換える。`hints` は Word の書式の手がかり（`_docx_paragraph_format()`。スタイルの表示名、アウトラインレベル、太字、文字の大きさ、中央揃え、自動の番号付け、表の行）で、構造の読み取りの依頼にだけ使う。
 
 | 形式 | ブロックの単位 | `no` の意味 | `page` |
 |---|---|---|---|
@@ -82,27 +86,32 @@ Document
 | txt | 行（空行は除外） | 元のファイルの行番号（空行も数える） | 改ページ文字 `\f` があれば算出。なければ None |
 | pdf | ページ内のテキストブロック | 通し番号（位置の表記には使わない） | 物理ページ番号 |
 
-- `Document.position(page, no)` が位置の表記（`p.3`、`p.3 段落12`、`行34`）を作る。
-- `Document.render(blocks)` が LLM に渡すテキストを作る。ページの変わり目に `=== p.X ===`、docx/txt では各ブロックの先頭に `[n]` を付ける。画像は `[図・画像 n 点（…）]` と注記する。
+- 位置の内部の形は `Loc = (page, no)`（`Document.loc_of(block)`。PDF は段落番号を使わず `(page, None)`）。読書メモ・候補・`Finding.others`・参考文献の照合結果・用語一覧はこの形で持ち、JSON にはリストで保存する。LLM の応答の位置（`"@12"`、`"段落12"`、`"p.3"`、範囲 `"@5〜@8"`）は `notes.to_loc()` / `to_locs()` / `to_range()` で受け取った時点で変換し、依頼文には `notes.loc_text()`（`@12`）で書く。指摘の文の中の位置は `extract.normalize_prose()` で目印 `@12`（範囲 `@2〜@4`）に揃えて持つ。
+- 利用者に見せる表記は `extract.Layout`（`Document.layout()` が作る。段落番号・ページ・表の行か・見出し）だけが作り、`report.py` だけが使う（`StudentResult.layout`）。`display_position(page, no)`（`「3.2 全体の構成」の 2 段落目`、`表の 3 行目`、ページがあれば前に `p.5`。見出しがなければ `p.3 段落12` / `行34`）、`display_range(a, b)`（同じ節なら `「…」の 2〜4 段落目`）、`display_loc(v)`、`display_prose(text)`（文の中の `@12` / `@5〜@8` を変換）。`Document.position(page, no)` は見出しのない場合の従来の表記。`Document.locate_quote()` が対象の文言を原文と照らし合わせる（別の段落に 1 か所だけあれば位置を直す、一致率 0.75 以上なら原文どおりに直す、見つからなければ `Finding.quote_note` に注記）。
+- `Document.render(blocks)` が LLM に渡すテキストを作る。ページの変わり目に `=== p.X ===`、docx/txt では各ブロックの先頭に位置の目印 `@n` を付ける（`extract.marker`。引用表記 `[n]` と紛れないため）。LLM の出力に漏れた目印は `strip_markers`（引用・文献の記載）で取り除く。指摘の文の目印は残し、結果ファイルを作るときに `Layout.display_prose` で表記にする。画像は `[図・画像 n 点（…）]` と注記する。
 - docx の改ページ処理では、内容のないページを作らない（明示的な改ページの直後に Word の描画時改ページが続く場合の重複を 1 回とみなす）。
 
 ### 3.2 チャンク（`chunking.py`）
 
-`Chunk(index, blocks, text, images, skipped_images)`。ページを単位に（ページ情報がなければブロックを単位に）上限文字数まで詰める。1 ページが上限を超える場合はブロック単位、さらに 1 ブロックが超える場合は文字数で分割する。画像は 1 チャンクの上限枚数を超えないように区切り、超えた分は `skipped_images` に数えて警告にする。
+`Chunk(index, blocks, text, images, skipped_images)`。先に範囲の数を決め（全体の字数 ÷ 上限、切り上げ）、`_cut_points()` で字数がほぼ均等になる区切りを選ぶ（目標の位置の前後 1/4 以内に見出しで始まるブロックがあればそこ）。そのうえで、ページを単位に（ページ情報がなければブロックを単位に）区切りと上限文字数に従って詰める。上限で区切った直後の予定の区切りは、目標の 3 割未満の範囲を作るなら使わない。1 ページが上限を超える場合はブロック単位、さらに 1 ブロックが超える場合は文字数で分割する。画像は 1 チャンクの上限枚数を超えないように区切り、超えた分は `skipped_images` に数えて警告にする。
 
 ### 3.3 読書メモ（`notes.py`）
 
 `dict[str, list]` で、キーは `sections`、`page_summaries`、`terms`、`abbreviations`、`facts`、`figures`、`claims`（仕様 7.3 の表に対応）。
 
 - `merge_notes()` は範囲ごとの LLM 出力を累積する。用語は `term_key()`（NFKC 正規化・小文字化・長音・中黒・空白・ハイフンの除去）で同一視し、表記（forms）と位置を合算する。略語・図表はラベルで合算する。
-- `render_notes(level)` は簡潔さの段階（0〜3）ごとに要約の長さと件数を絞って表示する。`fit_notes(budget)` は予算に収まる最も詳しい段階を選ぶ。
+- 位置はすべて `Loc`（要約は `range: (始まり, 終わり)`）。`render_notes(level, fmt)` は簡潔さの段階（0〜3）ごとに要約の長さと件数を絞って表示する（位置は `fmt`、既定は `@12`）。`fit_notes(budget, fmt)` は予算に収まる最も詳しい段階を選ぶ。
 
 ### 3.4 指摘と結果（`model.py`）
 
 ```
-Finding(aspect, page, para, position, location, quote, problem, suggestion, source, number)
+Finding(aspect, page, para, location, quote, problem, suggestion, source, number, others, quote_note)
+  location: プログラムが付ける説明（参考文献の確認の「引用 [2]」「参考文献 4」など）だけ。LLM の手がかりは使わない
+  problem / suggestion: 文の中の位置は目印 @12 のまま。others: Loc（解釈できなければ文字列）
   source: review（精読）/ consistency（第3段階）/ reference（参考文献）
-StudentResult(student_id, files, status, message, file_info, findings, ref_checks, rubric, glossary, warnings)
+StudentResult(student_id, files, status, message, file_info, findings, ref_checks, rubric, glossary, warnings, operator_notes, layout)
+
+`warnings` は結果ファイルの注意事項（学生も読む。結果の確かさに関わる事実だけ）、`operator_notes` は運用者向け（原因と設定の改善策。summary.csv の「運用者向けの注意」の列）。`Document.warnings` / `Document.operator_notes` も同じ分け方。
   status: ok / skipped_multiple_files / error
 ```
 
@@ -124,12 +133,18 @@ StudentResult(student_id, files, status, message, file_info, findings, ref_check
 ### 4.2 学生 1 人分（`Reviewer._review()`）
 
 ```
-抽出 ─▶ extracted.txt
+抽出
+  │
+文書の構造 structure1..N（read_structure。失敗したら見出しスタイル）─▶ structure.json
+  │  見出しを Block.heading に反映（apply_structure）─▶ extracted.txt
   │  予算の計算（4.3）
 分割 ─▶ chunks.json
   │
-  ├─ notes モード ─┬─ 範囲が 1 つ: review+notes（指摘とメモを同時に）
-  │                └─ 範囲が複数: notes1..N（順番に。前のメモを渡す）─▶ review1..N（全体のメモを渡す。並列可）
+  ├─ notes モード ─ 構成・図表のメモ（structure_notes: 構造の結果と本文の「図 n」などの機械的な検出）
+  │                ─▶ notes1..N:terms（用語・略語。順番に。前の範囲までの用語を渡す）
+  │                ─▶ notes1..N:facts（要約・数値・事実・主張。並列可）
+  │                ─▶ 略語の定義前の使用（abbreviation_usage。本文から機械的に）
+  │                ─▶ review1..N（全体のメモを渡す。並列可。範囲が 1 つでも同じ）
   │                ─▶ notes.json
   │                ─▶ 第3段階 check_consistency ─▶ consistency.json
   │                ─▶ 用語一覧 build_glossary
@@ -145,12 +160,12 @@ StudentResult(student_id, files, status, message, file_info, findings, ref_check
 
 各段階の前に `CancelToken.check()` と `stage` イベントの通知を行う（`Reviewer._stage()`）。
 
-- 範囲ごとのレビュー（review+notes、review1..N）は `Reviewer._review_chunk()` が行う（仕様 7.4）。
+- 読書メモの依頼は `Reviewer._notes_chunk()` が行う。応答が `LLMTruncated`、または `_partial`（一部だけ救えた）なら、`split_chunk()` で範囲を前後に分けて作り直す（task 名 `<元の task>.1` / `.2`、最大 `review.max_split_depth` 段）。分けられなければ救えた分を使い、注意事項に記録する。応答は `notes_from_terms()` / `notes_from_facts()` で読書メモの形（3.3）にして `merge_notes()` で統合する。
+- 範囲ごとのレビュー（review1..N）は `Reviewer._review_chunk()` が行う（仕様 7.4）。
   - 応答に `more: true` があるか、`chat_json()` が `_partial: True`（応答が切れて一部だけ救った）を返したら、`_already()` で既出の指摘・引用箇所の一覧を作り、`review_messages(already=...)` で続きを依頼する（task 名 `<元の task>:more<n>`、最大 `review.max_continuations` 回）。新しい指摘・引用箇所が 1 つも増えなければ打ち切る。`_absorb()` が（位置、文言、観点）で重複を除いて集計する。
   - `chat_json()` が `LLMTruncated`（何も救えない）を送出したら、`chunking.split_chunk()` で範囲を前後に分けて再帰的に読み直す（task 名 `<元の task>.1` / `.2`、最大 `review.max_split_depth` 段）。
-  - review+notes で応答が切れてメモが欠けた場合（`notes_incomplete`）は、`notes1` でメモだけを作り直す。
   - 出し切れなかった可能性がある場合は、範囲ごとの警告を結果の注意事項に加える。
-- review1..N（およびメモなしの分割レビュー）は `Reviewer._parallel()` で `Config.review_workers`（`review.concurrency_per_llm` × LLM サーバの台数）本まで並行に送る。notes1..N は前のメモに依存するので常に順番に行う。
+- review1..N（およびメモなしの分割レビュー）は `Reviewer._parallel()` で `Config.review_workers`（`review.concurrency_per_llm` × LLM サーバの台数）本まで並行に送る。notes1..N:facts も同様。notes1..N:terms は前の範囲の用語に依存するので常に順番に行う。
 
 ### 4.3 文字数の予算（`config.py`）
 
@@ -165,7 +180,7 @@ StudentResult(student_id, files, status, message, file_info, findings, ref_check
 | `overall_chars` | overall_max_chars、なければ max_input_chars | ルーブリック評価で本文をそのまま渡す上限 |
 | `source_chars` | max_source_chars、なければ max(4000, max_input_chars ÷ 4) | 参考文献の照合で渡す取得内容 |
 
-既定値（context_length 150k、max_output_tokens 16,384）では max_input_chars ≒ 10.5 万字、review_chars ≒ 3.3 万字。
+既定値（context_length 128k、max_output_tokens 16,384）では max_input_chars ≒ 8.6 万字、review_chars ≒ 3.3 万字。
 
 ### 4.4 第3段階（`consistency.py`）
 
@@ -180,17 +195,18 @@ StudentResult(student_id, files, status, message, file_info, findings, ref_check
 
 ### 4.5 参考文献チェック（`refcheck.py`）
 
-1. `find_section()`: `is_reference_heading()` に一致する最後のブロックを見出しとする。見つからなければ `inline_sources()` で本文中の出典表示を文献とみなす（仕様 9.7）: URL の行から最大 3 行遡って出典表示（`_SOURCE_NOTE_RE`）を、さらにその前を見出しらしい行（`_is_heading_like()`）・別の出典表示・URL の行まで遡って本文を集め、引用箇所（claim = 本文）を機械的に作る。LLM の引用箇所は使わない。`_inline_format_finding()` が出典の示し方の指摘を 1 件作り、`ref_verify_messages(inline=True)` は資料に基づく部分だけを判定させる。
-2. `parse_references()`: 見出し以降を入力上限の半分ずつ `references:parse{n}` で構造化し、`complete_links()` で URL・DOI を補完する。
-3. `match_citation()`: 引用表記と文献の対応付け（番号・範囲・列挙、著者名＋年）。
-4. 提供資料: `LocalRefs.match()` で対応する資料があれば、その本文を照合に使い、以下の取得は行わない（`_Item.local_rel` に資料名を記録）。対応付けられなかった資料は `RefOutcome.notes`（注意事項）に記録する。
-5. 残りの文献をサイト（`_host_key()`: URL のホスト、DOI のみなら doi.org、どちらもなければ api.crossref.org）ごとにまとめ、`_run_parallel()` で `references.fetch_concurrency` 本まで並行に処理する。同じサイトの文献は 1 つの作業の中で順に `_gather_source()` する:
+1. `find_section()`: `is_reference_heading()` に一致する最後のブロックを見出しとする（文書の構造で見出しと判断されたブロックを優先）。見つからなければ `inline_sources()` で本文中の出典表示を文献とみなす（仕様 9.7）: URL の行から最大 3 行遡って出典表示（`_SOURCE_NOTE_RE`）を、さらにその前を見出しらしい行（`_is_heading_like()`）・別の出典表示・URL の行まで遡って本文を集め、引用箇所（claim = 本文）を機械的に作る。LLM の引用箇所は使わない。`_inline_format_finding()` が出典の示し方の指摘を 1 件作り、`ref_verify_messages(inline=True)` は資料に基づく部分だけを判定させる。
+2. `parse_references()`: 見出し以降を入力上限の半分ずつ `references:parse{n}` で構造化し、`complete_links()` で URL・DOI を補完する。`strip_markers()` で記載に漏れた位置の目印を除く。
+3. `apply_list_labels()`: 記載の先頭の番号（`list_label()`）で文献の番号を取り直し、一覧の番号の書き方（bracket / paren / close / dot）を決める。`_merge_markers()` が `find_markers()` で本文（見出しの前まで）の引用表記を拾い、`[n]` の形で LLM が同じ段落で報告していないものを `Citation`（quote = 表記を含む文、claim は空）として加える。`(n)`・`n)` の形は `RefOutcome.uncertain_markers`（候補）にだけ入れ、その番号の文献には「引用箇所が検出できない」の指摘を出さない。
+4. `match_citation()`: 引用表記と文献の対応付け（番号・範囲・列挙・連続した表記、著者名＋年）。
+5. 提供資料: `LocalRefs.match()` で対応する資料があれば、その本文を照合に使い、以下の取得は行わない（`_Item.local_rel` に資料名を記録）。対応付けられなかった資料は `RefOutcome.notes`（注意事項）に記録する。
+6. 残りの文献をサイト（`_host_key()`: URL のホスト、DOI のみなら doi.org、どちらもなければ api.crossref.org）ごとにまとめ、`_run_parallel()` で `references.fetch_concurrency` 本まで並行に処理する。同じサイトの文献は 1 つの作業の中で順に `_gather_source()` する:
    - URL → `Fetcher.fetch()`（取得成功なら保存、404/410・接続不可ならリンク切れの指摘）
    - DOI → `crossref_work()`（抄録は照合用）、URL がなければ `https://doi.org/<DOI>` を取得
    - どちらもない → `crossref_search()`。題名の類似度と年で一致判定。**検索で見つけた DOI のリンク先は取得しない**（文書に記載されていないため）
-6. 取得内容と引用箇所があれば `_verify()`（`references:verify:{label}`。20 件ずつ）。`Config.verify_workers`（`references.verify_concurrency_per_llm` × LLM サーバの台数）本まで並行に実行する。不一致・一部不一致、リンク先の誤りを指摘にする。ただし提供資料が別の資料と判定された場合は指摘にせず、`_Item.notes` から注意事項に記録する（仕様 9.6）。
-7. 並行処理の間は、文献ごとの作業領域（`_Item`）だけを書き換え、最後に文献の順に指摘と確認結果をまとめる（結果の順序は並列数によらない）。
-8. 対応する文献がない引用、引用されていない文献、引用表記が 1 つもない場合も指摘にする（要確認と明記）。
+7. 取得内容と引用箇所があれば `_verify()`（`references:verify:{label}`。20 件ずつ）。`Config.verify_workers`（`references.verify_concurrency_per_llm` × LLM サーバの台数）本まで並行に実行する。不一致・一部不一致、リンク先の誤りを指摘にする。ただし提供資料が別の資料と判定された場合は指摘にせず、`_Item.notes` から注意事項に記録する（仕様 9.6）。
+8. 並行処理の間は、文献ごとの作業領域（`_Item`）だけを書き換え、最後に文献の順に指摘と確認結果をまとめる（結果の順序は並列数によらない）。
+9. 対応する文献がない引用、引用されていない文献、引用表記が 1 つもない場合も指摘にする（要確認と明記）。
 
 ### 4.6 Web 取得（`references.Fetcher`）
 
@@ -216,10 +232,11 @@ fetch(url, counter)
 ### 4.7 LLM の呼び出し（`llm.LLMClient`）
 
 - 複数サーバ: `base_url` をコンマで区切った `LLMConfig.base_urls` を持つ。`_acquire()` は処理中の件数が最も少ないサーバ（同数なら順番）を選ぶ。接続エラー・一時エラーのサーバは、その呼び出しの中では避けて別のサーバで直ちに再試行し、すべてのサーバで失敗したときだけ待つ。ログの task 名に送信先を付ける。`check_connection()` は全サーバを確認する。
-- `chat()`: 取り消しを確認してから送信する。`json_mode` が有効なら `response_format` を付け、サーバが 400/422 を返したら以後は付けない（試行回数に数えない）。接続エラー・408/409/429/5xx は待ち時間を倍にしながら `max_retries` 回まで再試行する。ただし、エラー応答の本文が出力の上限による打ち切りを示す（`is_truncation_error()`: `finish_reason=length`、`structured_output_failed` など）場合は再試行せず `LLMTruncated` を送出する。200 応答の `finish_reason == "length"` は警告する。
+- 入力の切り捨ての検出: `_content()` が呼び出しごとに（task, 送った文字数, `usage.prompt_tokens`）を `LLMClient.records` に記録し、`suspect_truncations(since)` が同じ実行の中の比較（上位 1/4 の比率の半分未満）で疑わしい呼び出しを返す。`Reviewer.review_student()` が学生ごとに確かめ、注意事項と `warning` イベントにする。`check_context(chars)` は `--validate --check-context` 用（合言葉を先頭に置いた長い依頼）。
+- `chat()`: 取り消しを確認してから送信する。`json_mode` が有効なら `response_format` を付け、サーバが 400/422 を返したら以後は付けない（試行回数に数えない）。接続エラー・408/409/429/5xx は待ち時間を倍にしながら `max_retries` 回まで再試行する。ただし、エラー応答の本文が出力の上限による打ち切りを示す（`is_truncation_error()`: `finish_reason=length`、`structured_output_failed` など）場合は再試行せず `LLMTruncated` を送出する（temperature を上げた送り直しは `chat_json()` が行う）。引数 `temperature` があれば `llm.temperature` の代わりに送る。200 応答の `finish_reason == "length"` は警告する。
 - `_post()`: 要求を別スレッドで送り、0.2 秒ごとに取り消しを確認する。取り消されたら応答を待たずにセッションを閉じて `Cancelled` を送出する（Ctrl+C がすぐ効くようにするため）。
 - `usage` は成功した呼び出し（`calls`）と失敗した呼び出し（`failed`）を分けて数える。
-- `chat_json()`: `parse_json()`（`<think>` の除去、コードフェンス、前後の文章、末尾カンマに寛容）。応答が出力の上限で切れていた（スレッドごとに記録した `finish_reason` が `length`）場合は再要求せず、`salvage_json()` で最後まで書かれた要素だけを取り出して `_partial: True` を付けて返す（何も救えなければ `LLMTruncated`）。それ以外の解析の失敗は、直前の出力を添えて 1 回だけ再要求し（task 名に `:retry`）、それでも失敗したら同じく救出を試みる。
+- `chat_json()`: `parse_json()`（`<think>` の除去、コードフェンス、前後の文章、末尾カンマに寛容）。応答が出力の上限で切れていた（スレッドごとに記録した `finish_reason` が `length`）場合は再要求せず、`salvage_json()` で最後まで書かれた要素だけを取り出して `_partial: True` を付けて返す（何も救えなければ `LLMTruncated`）。それ以外の解析の失敗は、直前の出力を添えて 1 回だけ再要求し（task 名に `:retry`）、それでも失敗したら同じく救出を試みる。以上の 1 回分（`_chat_json_once()`）が `LLMTruncated` で終わったら、temperature を `raised_temperature()`（t + (1 − t) × `TEMPERATURE_STEP`、p = 0.3）で上げて最大 `TEMPERATURE_RETRIES`（2）回送り直す（task 名に `:t1` / `:t2`。`base_task()` で元の task に戻せる）。送り直した依頼は `temperature_retries`（task、回数、最後の temperature、答えが得られたか）に記録し、`Reviewer.review_student()` が、答えが得られた依頼を運用者向けの注意に、得られなかった思考だけの呼び出し（`thinking_exhausted` から送り直しで救えた task を除いたもの）を運用者向けの注意と学生向けの注意事項に書く。p と回数は設定にしない（仕様 7.4）。
 - `salvage_json()`: 文字列の内外を追い、配列の要素の区切り（`,` の直前）と閉じ括弧の直後を「要素が完結した位置」として記録し、最も後ろの位置で切って開いた括弧を閉じる。途中まで書かれた要素は捨てる。
 - `recorder`（`logging.save_llm_io`）は、成功した呼び出しに加えて、失敗した呼び出しのエラー応答も記録する。
 - `recorder`: `logging.save_llm_io` が有効なとき、`Reviewer` が学生ごとに設定し、`llm/NNN_<task>.json` に依頼と応答を保存する（画像データは除く）。
@@ -231,8 +248,10 @@ fetch(url, counter)
 
 | task | プロンプト（`prompts.py`） | 出力の主なキー | 呼ぶ場所 |
 |---|---|---|---|
-| `review+notes` | `review_messages(with_notes=True)` | findings（others 付き）, citations, notes, more | 範囲が 1 つの文書（notes モード） |
-| `notes{n}` | `notes_messages()` | 読書メモの 7 キー | 第1段階 |
+| `structure{n}` | `structure_messages()` | headings（para, level, title）, captions（para, kind, label, title） | 抽出の直後（仕様 6.3）。段落の一覧が長い場合は分けて送る |
+| `notes{n}:terms` | `notes_messages(kind="terms")` | terms（表記ごとに 1 件: term, form, locs, defined_at）, abbreviations（abbr, full, defined_at） | 第1段階 |
+| `notes{n}:facts` | `notes_messages(kind="facts")` | summaries, facts, claims | 第1段階 |
+| `<notes の task>.1` / `.2` | 同上（範囲を半分にして） | 同上 | 読書メモの応答が切れたとき |
 | `review{n}` | `review_messages()` | findings, citations, cross_issues または summary, more | 第2段階 / simple モード |
 | `<review の task>:more{k}` | `review_messages(already=...)` | 同上（続きの分） | 続きの依頼（仕様 7.4） |
 | `<review の task>.1` / `.2` | 同上（範囲を半分にして） | 同上 | 応答が切れて何も救えないとき（仕様 7.4） |
@@ -241,9 +260,10 @@ fetch(url, counter)
 | `references:parse{n}` | `parse_refs_messages()` | references | 参考文献 |
 | `references:verify:{label}` | `ref_verify_messages()` | source_matches_reference, results（verdict） | 参考文献 |
 | `rubric` / `rubric:retry` | `rubric_messages()` | criteria, overall, comment | ルーブリック評価（コメントの字数が目安の 0.7〜1.4 倍から外れたら 1 回再要求） |
-| `connection-check` | — | — | `--validate` |
+| `connection-check` | — | — | `--validate`（`check_connection()`。`GET /models` で名前を照合し、短い依頼を必ず 1 回送る） |
+| （task なし） | — | — | `--validate --check-context`（`check_context()`。本文の最大文字数の依頼の先頭に合言葉を置き、答えさせる） |
 
-プロンプトは共通して、プロファイルのシステムプロンプト、評価観点（id・名前・指示）、位置の書き方（`location_rule()`。文書の種類で変わる）、出力形式の JSON の例を含む。
+プロンプトは共通して、プロファイルのシステムプロンプト、評価観点（id・名前・指示）、位置の書き方（`location_rule(doc, kind)`。文書の種類と依頼の種類で変わる。`notes`: メモの位置は `@番号` の文字列／`review`: `page`・`para` の欄、文に目印を書かない）、出力形式の JSON の例を含む。指摘の応答の形式に位置の手がかり（location）の欄はない。
 
 ## 6. 出力と記録
 
@@ -298,6 +318,6 @@ fetch(url, counter)
 | `test_cli.py` | 一覧・dry-run の JSON、設定の誤り、API キーの伏せ字、子プロセスでの標準入力による取り消し |
 | `test_examples.py` | `examples/` の設定・プロファイル・表記ルール・ルーブリックが読み込めること、マニュアル（profile.md、style-rules.md、rubric.md）の「ファイル: …」の例がファイルと一致すること（抜粋は除く） |
 | `test_pipeline.py`（出力の量の制御） | 続きの依頼で指摘を集める、切れた応答で範囲を分ける・メモを作り直す、同様の箇所の表示（Markdown・Word）、結果ファイルの置き換え、Markdown の表のエスケープ |
-| `test_llm.py`（追加） | 打ち切りのエラーを再試行しない、取り消しで処理中の呼び出しを打ち切る、切れた 200 応答の救出、`salvage_json()`、失敗した呼び出しの記録 |
+| `test_llm.py`（追加） | 打ち切りのエラーを同じ条件では再試行せず temperature を上げて送り直す、送り直しの式、一部救える答えは送り直さない、取り消しで処理中の呼び出しを打ち切る、切れた 200 応答の救出、`salvage_json()`、失敗した呼び出しの記録 |
 
 実際の LLM での品質（プロンプトの効果、JSON の遵守）は自動テストの対象外で、試行による確認が必要。
